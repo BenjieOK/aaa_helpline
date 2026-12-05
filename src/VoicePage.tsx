@@ -1,0 +1,315 @@
+/**
+ * The main screen: a full-screen voice/video session with Ayuda.
+ *
+ * Layout follows the reference "info booth" call screen: name pill at the top,
+ * the floating particle sphere in the middle, status and captions under it,
+ * call controls at the bottom, a session indicator bottom-left and an
+ * always-visible Urgent help button bottom-right. Overlays: consent, info,
+ * crisis contacts, Ayuda's counsellor suggestions, the directory, counsellor
+ * profiles, the end-of-session summary and the text chat.
+ *
+ * State lives in two hooks: useLiveCall (the Gemini session) and useCamera
+ * (camera + on-device expression reading).
+ */
+import { useEffect, useRef, useState } from 'react';
+import { BRAND, COMPANION_NAME, CRISIS_LINES, FIND_A_HELPLINE, telHref } from '../shared/brand';
+import { ChatPanel } from './ChatPanel';
+import type { Counsellor } from '../shared/counsellors';
+import { CounsellorPanel, CounsellorProfile, DirectorySheet } from './Counsellors';
+import { EXPRESSIONS, type Expression } from './expression';
+import { Orb, type OrbMode } from './Orb';
+import { SessionSummary } from './SessionSummary';
+import { Icon, LogoBadge, Sheet, useTheme } from './ui';
+import { useCamera } from './useCamera';
+import { useLiveCall } from './useLiveCall';
+
+const CONSENT_KEY = 'aaa-voice-consent';
+
+/** Ghana crisis lines (from shared/brand.ts) plus findahelpline.com for everywhere else. */
+function CrisisContacts() {
+  return (
+    <ul className="crisis-list">
+      <li><Icon>emergency</Icon><span><strong>In immediate danger?</strong> Call <a href="tel:112">112</a> or go to the nearest hospital now.</span></li>
+      {CRISIS_LINES.filter((line) => line.phone !== '112').map((line) => (
+        <li key={line.phone}><Icon>call</Icon><span><strong>{line.label}:</strong> <a href={telHref(line.phone)}>{line.phone}</a>{line.note ? ` · ${line.note}` : ''}</span></li>
+      ))}
+      <li><Icon>public</Icon><span><strong>Outside Ghana:</strong> find a free, confidential line near you at <a href={FIND_A_HELPLINE} target="_blank" rel="noreferrer">findahelpline.com</a>.</span></li>
+      <li><Icon>group</Icon><span>If you can, move near someone you trust and tell them plainly that you need help.</span></li>
+    </ul>
+  );
+}
+
+/** Live mm:ss timer for the session indicator. */
+function Duration({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - since) / 1000));
+  return <>{String(Math.floor(seconds / 60)).padStart(2, '0')}:{String(seconds % 60).padStart(2, '0')}</>;
+}
+
+/** Mirrored camera preview with the on-device expression estimate. */
+function CameraTile({ camera, live }: { camera: ReturnType<typeof useCamera>; live: boolean }) {
+  const expression: Expression | null = camera.faceVisible ? camera.expression : null;
+  return (
+    <figure className="camera-tile">
+      <video ref={camera.attachVideo} autoPlay playsInline muted aria-label="Your camera preview" />
+      <figcaption>
+        {expression ? (
+          <span className="expression-chip" title="Estimated on your device from facial movement. Not a diagnosis.">
+            <Icon>{EXPRESSIONS[expression].icon}</Icon> Looks {EXPRESSIONS[expression].label.toLowerCase()}
+          </span>
+        ) : (
+          <span className="expression-chip is-muted">
+            <Icon>face</Icon> {camera.readerReady ? 'Looking for your face…' : 'Starting expression reading…'}
+          </span>
+        )}
+        {live && <span className="seen-chip"><Icon>visibility</Icon> {COMPANION_NAME} can see you</span>}
+      </figcaption>
+    </figure>
+  );
+}
+
+/** The session screen. See the file header for the layout. */
+export function VoicePage() {
+  const camera = useCamera();
+  const call = useLiveCall({ captureFrame: camera.captureFrame });
+  const [dark, toggleTheme] = useTheme();
+  const [sheet, setSheet] = useState<'consent' | 'info' | null>(null);
+  const [typing, setTyping] = useState(false);
+  const [showCaptions, setShowCaptions] = useState(true);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [profile, setProfile] = useState<Counsellor | null>(null);
+  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [expressionSummary, setExpressionSummary] = useState<Record<Expression, number> | null>(null);
+  const cameraUsedRef = useRef(false);
+
+  const live = call.status === 'live';
+  const mode: OrbMode = call.status === 'connecting' ? 'connecting'
+    : !live ? 'idle'
+      : call.speaking ? 'speaking' : 'listening';
+
+  const statusLabel = call.status === 'connecting' ? 'Connecting…'
+    : !live ? 'Disconnected'
+      : call.speaking ? `${COMPANION_NAME} is speaking`
+        : call.muted ? 'Microphone muted' : 'Listening';
+
+  // Show new suggestions as soon as Ayuda finds them.
+  useEffect(() => { if (call.counsellors.length) setPanelOpen(true); }, [call.counsellors]);
+
+  if (live && camera.on && camera.faceVisible) cameraUsedRef.current = true;
+
+  // When a session ends, keep the expression mix for the summary, then turn the camera off.
+  useEffect(() => {
+    if (!call.summary) return;
+    setExpressionSummary(cameraUsedRef.current ? camera.expressionSummary() : null);
+    cameraUsedRef.current = false;
+    camera.stop();
+    setPanelOpen(false);
+  }, [call.summary]);
+
+  const requestCall = () => {
+    let agreed = false;
+    try { agreed = sessionStorage.getItem(CONSENT_KEY) === 'yes'; } catch { /* private mode */ }
+    if (agreed) void call.startCall();
+    else setSheet('consent');
+  };
+
+  const acceptConsent = () => {
+    try { sessionStorage.setItem(CONSENT_KEY, 'yes'); } catch { /* private mode */ }
+    setSheet(null);
+    void call.startCall();
+  };
+
+  const lastTwo = call.captions.slice(-2);
+  const message = call.error || call.notice || camera.error;
+
+  return (
+    <div className="voice-page">
+      <div className="voice-backdrop" aria-hidden="true" />
+
+      <header className="voice-top">
+        <a className="badge-link" href="/" aria-label={`${BRAND.product}, home`}><LogoBadge size={48} /></a>
+        <div className="persona-pill">
+          <span className={`persona-avatar ${live ? 'is-live' : ''}`} aria-hidden="true" />
+          <span className="persona-copy">
+            <strong>{COMPANION_NAME}</strong>
+            <span>from {BRAND.product}</span>
+          </span>
+        </div>
+        <div className="voice-top-actions">
+          <button type="button" className="glass-button" onClick={toggleTheme} aria-label={`Use ${dark ? 'light' : 'dark'} theme`}>
+            <Icon>{dark ? 'light_mode' : 'dark_mode'}</Icon>
+          </button>
+          <button type="button" className="glass-button" onClick={() => setSheet('info')} aria-label={`About ${COMPANION_NAME}, privacy and support lines`}>
+            <Icon>info</Icon>
+          </button>
+          <button
+            type="button"
+            className="glass-button"
+            onClick={() => { if (live) call.endCall(); setTyping(true); }}
+            aria-label="Type instead of talking"
+            title="Type instead"
+          >
+            <Icon>keyboard</Icon>
+          </button>
+          <button
+            type="button"
+            className={`glass-button ${call.counsellors.length > 0 && !panelOpen ? 'has-dot' : ''}`}
+            onClick={() => (call.counsellors.length > 0 && !panelOpen ? setPanelOpen(true) : setDirectoryOpen(true))}
+            aria-label={call.counsellors.length > 0 && !panelOpen ? `Show counsellors ${COMPANION_NAME} suggested` : 'Browse counsellors and therapists'}
+            title="Counsellors & therapists"
+          >
+            <Icon>groups</Icon>
+          </button>
+        </div>
+      </header>
+
+      <main className="voice-stage">
+        <h1 className="sr-only">Talk with {COMPANION_NAME}, an AI wellbeing companion from {BRAND.product}</h1>
+        <Orb mode={mode} dark={dark} getLevel={call.getLevel} />
+
+        <div className="voice-status" role="status" aria-live="polite">
+          <span className={`status-chip status-${mode} ${call.muted && live ? 'is-muted' : ''}`}>{statusLabel}</span>
+        </div>
+
+        <div className="captions" aria-live="off">
+          {!live && call.status === 'idle' && !message && (
+            <p className="caption-hint">A quiet space to talk things through. Press <strong>Start session</strong> and speak naturally. Turn on video if you'd like {COMPANION_NAME} to see how you're feeling.</p>
+          )}
+          {live && showCaptions && lastTwo.map((caption) => (
+            <p key={caption.id} className={`caption caption-${caption.role}`}>
+              <span>{caption.role === 'assistant' ? COMPANION_NAME : 'You'}</span>{caption.text}
+            </p>
+          ))}
+          {message && (
+            <p className={`caption-message ${call.error || camera.error ? 'is-error' : ''}`} role="alert">
+              {message}
+              <button type="button" onClick={() => { call.dismissNotice(); camera.clearError(); }} aria-label="Dismiss"><Icon>close</Icon></button>
+            </p>
+          )}
+        </div>
+      </main>
+
+      {panelOpen && call.counsellors.length > 0 && (
+        <CounsellorPanel
+          counsellors={call.counsellors}
+          onClose={() => setPanelOpen(false)}
+          onOpen={setProfile}
+          onBrowse={() => setDirectoryOpen(true)}
+        />
+      )}
+
+      {camera.on && <CameraTile camera={camera} live={live} />}
+
+      <footer className="voice-controls">
+        <div className="session-indicator">
+          <span className={`session-dot ${live ? 'is-live' : ''}`} />
+          {live && call.startedAt ? <>Live session · <Duration since={call.startedAt} /></> : 'Session offline'}
+        </div>
+
+        <div className="control-row">
+          <button
+            type="button"
+            className={`round-control ${call.muted ? 'is-off' : ''}`}
+            onClick={call.toggleMute}
+            disabled={!live}
+            aria-pressed={call.muted}
+            aria-label={call.muted ? 'Unmute microphone' : 'Mute microphone'}
+          >
+            <Icon>{call.muted ? 'mic_off' : 'mic'}</Icon>
+          </button>
+          {live || call.status === 'connecting' ? (
+            <button type="button" className="call-button end" onClick={call.endCall}>
+              <Icon>call_end</Icon> End session
+            </button>
+          ) : (
+            <button type="button" className="call-button" onClick={requestCall}>
+              <Icon>call</Icon> Start session
+            </button>
+          )}
+          <button
+            type="button"
+            className={`round-control ${camera.on ? 'is-active' : ''}`}
+            onClick={camera.toggle}
+            disabled={camera.starting}
+            aria-pressed={camera.on}
+            aria-label={camera.on ? 'Turn camera off' : 'Turn camera on'}
+          >
+            <Icon>{camera.on ? 'videocam' : 'videocam_off'}</Icon>
+          </button>
+          <button
+            type="button"
+            className={`round-control ${showCaptions ? '' : 'is-off'}`}
+            onClick={() => setShowCaptions((value) => !value)}
+            aria-pressed={showCaptions}
+            aria-label={showCaptions ? 'Hide captions' : 'Show captions'}
+          >
+            <Icon>{showCaptions ? 'closed_caption' : 'closed_caption_disabled'}</Icon>
+          </button>
+        </div>
+
+        <button type="button" className="urgent-button" onClick={call.showCrisis}>
+          <Icon>support</Icon> Urgent help
+        </button>
+      </footer>
+
+      <p className="voice-footnote">{COMPANION_NAME} is an AI companion from {BRAND.org}, not a therapist or emergency service.</p>
+
+      {sheet === 'consent' && (
+        <Sheet title="Before we start" icon="favorite" onClose={() => setSheet(null)}>
+          <ul className="consent-list">
+            <li><Icon>smart_toy</Icon><span>{COMPANION_NAME} is an <strong>AI companion</strong>, not a person, therapist or emergency service.</span></li>
+            <li><Icon>graphic_eq</Icon><span>Your voice, and your video if you turn the camera on, are streamed to <strong>Google Gemini</strong> so {COMPANION_NAME} can hear and see you. This app does not record or store your session.</span></li>
+            <li><Icon>face</Icon><span>With the camera on, your facial expression is also estimated <strong>on your device</strong>. It's a gentle cue, not a diagnosis.</span></li>
+            <li><Icon>mail</Icon><span>At the end you can choose to get the transcript and a short rating survey by email.</span></li>
+            <li><Icon>support</Icon><span>If you are in danger, use <strong>Urgent help</strong> at any time to reach a real person.</span></li>
+          </ul>
+          <div className="sheet-actions">
+            <button type="button" className="sheet-secondary" onClick={() => { setSheet(null); setTyping(true); }}>Type instead</button>
+            <button type="button" className="call-button" onClick={acceptConsent}><Icon>call</Icon> I understand, start</button>
+          </div>
+        </Sheet>
+      )}
+
+      {sheet === 'info' && (
+        <Sheet title={`About ${COMPANION_NAME}`} icon="info" onClose={() => setSheet(null)}>
+          <p className="sheet-copy">
+            {COMPANION_NAME} is {BRAND.org}'s AI wellbeing companion. Talk out loud, or turn on video so {COMPANION_NAME} can notice how you seem. It listens, reflects back what it hears, can suggest small next steps or a breathing exercise, and can recommend counsellors and therapists from the {BRAND.org} directory. Download the {BRAND.org} app to review their full profiles and book. It cannot diagnose, give medical advice, or contact anyone for you.
+          </p>
+          <p className="sheet-copy">
+            <strong>Privacy.</strong> During a session your voice and video go to Google Gemini to generate replies. Expression reading happens on your device. Captions stay in this browser tab unless you ask for them by email at the end. This app keeps no recordings or transcripts.
+          </p>
+          <h3 className="sheet-subhead">If you need a person now</h3>
+          <CrisisContacts />
+        </Sheet>
+      )}
+
+      {call.crisis && (
+        <Sheet title="You deserve support right now" icon="support" tone="crisis" onClose={call.hideCrisis}>
+          <p className="sheet-copy">
+            If you are struggling or may not be safe, a real person can help in ways an AI cannot. {COMPANION_NAME} is still here if you want to keep talking.
+          </p>
+          <CrisisContacts />
+        </Sheet>
+      )}
+
+      {call.summary && (
+        <SessionSummary
+          summary={call.summary}
+          expressions={expressionSummary}
+          onClose={() => { call.clearSummary(); setExpressionSummary(null); }}
+          onOpenCounsellor={setProfile}
+          onBrowse={() => setDirectoryOpen(true)}
+        />
+      )}
+
+      {directoryOpen && <DirectorySheet onClose={() => setDirectoryOpen(false)} onOpen={setProfile} />}
+      {profile && <CounsellorProfile counsellor={profile} onClose={() => setProfile(null)} />}
+
+      {typing && <ChatPanel onClose={() => setTyping(false)} />}
+    </div>
+  );
+}

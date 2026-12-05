@@ -1,0 +1,172 @@
+/**
+ * End-of-session email: building the branded HTML/text message and sending it.
+ *
+ * Sends through SMTP (nodemailer) when SMTP_HOST is set. In development without
+ * SMTP, the email is written to data/outbox/ so the flow can be tested. In
+ * production without SMTP, sending fails with a clear error.
+ */
+import { mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import type { Transporter } from 'nodemailer';
+import { APP_DOWNLOAD_URL, BRAND, COMPANION_NAME, CRISIS_LINES, FIND_A_HELPLINE, counsellorProfileUrl } from '../shared/brand.js';
+import { concernLabel, formatLabel, nextOpening, type Counsellor } from '../shared/counsellors.js';
+
+export type TranscriptLine = { role: 'user' | 'assistant'; text: string };
+
+export const isEmailConfigured = () => Boolean(process.env.SMTP_HOST);
+/** Without SMTP, development builds write emails to this folder instead of sending them. */
+export const OUTBOX_DIR = resolve(process.cwd(), 'data/outbox');
+
+let transport: Transporter | null = null;
+
+async function getTransport(): Promise<Transporter> {
+  if (transport) return transport;
+  const { default: nodemailer } = await import('nodemailer');
+  transport = nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port: Number(process.env.SMTP_PORT || 587),
+    secure: process.env.SMTP_SECURE === 'true',
+    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
+  });
+  return transport;
+}
+
+export async function sendEmail(message: { to: string; subject: string; html: string; text: string }): Promise<'sent' | 'outbox'> {
+  if (isEmailConfigured()) {
+    const from = process.env.SMTP_FROM || process.env.SMTP_USER;
+    await (await getTransport()).sendMail({ from: `${BRAND.product} <${from}>`, ...message });
+    return 'sent';
+  }
+  if (process.env.NODE_ENV === 'production') throw new Error('SMTP is not configured.');
+  await mkdir(OUTBOX_DIR, { recursive: true });
+  const file = resolve(OUTBOX_DIR, `${new Date().toISOString().replace(/[:.]/g, '-')}.html`);
+  await writeFile(file, message.html);
+  console.log(`[dev] SMTP not configured. Email to ${message.to} written to ${file}`);
+  return 'outbox';
+}
+
+const escape = (value: string) => value
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+const PLUM = '#532b53';
+const INK = '#1a121a';
+const MUTED = '#6b5f6b';
+const LINE = '#eadfea';
+
+export type SessionEmailInput = {
+  startedAt: Date;
+  durationSec: number;
+  rateUrl: (score: number) => string;
+  counsellors: Counsellor[];
+  transcript: TranscriptLine[] | null;
+};
+
+function formatDuration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 1) return 'under a minute';
+  return minutes === 1 ? '1 minute' : `${minutes} minutes`;
+}
+
+export function buildSessionEmail(input: SessionEmailInput): { subject: string; html: string; text: string } {
+  const date = input.startedAt.toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Africa/Accra' });
+  const subject = `Your ${BRAND.badge} session with ${COMPANION_NAME}: how did it go?`;
+
+  const stars = [1, 2, 3, 4, 5].map((score) => `
+    <a href="${escape(input.rateUrl(score))}" style="display:inline-block;width:46px;height:46px;line-height:46px;margin:0 4px;border-radius:50%;border:1px solid ${LINE};background:#fff;color:${PLUM};font-size:18px;font-weight:700;text-decoration:none;text-align:center">${score}</a>`).join('');
+
+  const counsellorsHtml = input.counsellors.length ? `
+    <h2 style="margin:32px 0 12px;font-size:17px;color:${INK}">Counsellors ${COMPANION_NAME} suggested</h2>
+    ${input.counsellors.map((c) => {
+      const opening = nextOpening(c, input.startedAt);
+      return `
+      <div style="margin:0 0 10px;padding:14px 16px;border:1px solid ${LINE};border-radius:14px">
+        <div style="font-weight:700;color:${INK}">${escape(c.name)} <span style="font-weight:400;color:${MUTED}">· ${escape(c.title)}</span></div>
+        <div style="margin-top:4px;font-size:14px;color:${INK}">★ ${c.rating.toFixed(1)} <span style="color:${MUTED}">(${c.reviewCount} reviews)</span> · GH₵${c.priceGhs} per ${c.sessionMinutes} min${c.slidingScale ? ' · sliding scale' : ''}</div>
+        <div style="margin-top:4px;font-size:13px;color:${MUTED}">${escape(c.specialties.slice(0, 4).map(concernLabel).join(', '))}</div>
+        <div style="margin-top:4px;font-size:13px;color:${MUTED}">${escape(c.formats.map(formatLabel).join(' · '))} · ${escape(c.languages.join(', '))}${opening ? ` · Next opening: ${escape(opening.label)} (Ghana time)` : ''}</div>
+        <a href="${escape(counsellorProfileUrl(c.id))}" style="display:inline-block;margin-top:8px;font-size:13px;font-weight:700;color:${PLUM}">View profile and reviews on ${escape(BRAND.website.replace(/^https?:\/\//, ''))} →</a>
+      </div>`;
+    }).join('')}
+    <div style="margin:14px 0 0;padding:16px;border-radius:14px;background:#fbf3fb;text-align:center">
+      <div style="font-weight:700;color:${INK}">Review full profiles and book in the ${BRAND.org} app</div>
+      <div style="margin:4px 0 12px;font-size:13px;color:${MUTED}">See live availability, fees and client reviews, and book securely.</div>
+      <a href="${escape(APP_DOWNLOAD_URL)}" style="display:inline-block;padding:11px 22px;border-radius:999px;background:${PLUM};color:#fff;font-weight:700;text-decoration:none">Get the ${BRAND.org} app</a>
+    </div>
+    <p style="margin:6px 0 0;font-size:12px;color:${MUTED}">Demo directory: these are sample profiles, not real professionals yet.</p>` : '';
+
+  const transcriptHtml = input.transcript?.length ? `
+    <h2 style="margin:32px 0 12px;font-size:17px;color:${INK}">Your conversation</h2>
+    <div style="padding:6px 16px;border:1px solid ${LINE};border-radius:14px;background:#fcf9fc">
+      ${input.transcript.map((line) => `
+        <p style="margin:10px 0;font-size:14px;line-height:1.6;color:${INK}">
+          <strong style="color:${line.role === 'assistant' ? PLUM : MUTED}">${line.role === 'assistant' ? COMPANION_NAME : 'You'}:</strong> ${escape(line.text)}
+        </p>`).join('')}
+    </div>
+    <p style="margin:6px 0 0;font-size:12px;color:${MUTED}">Transcribed automatically, so some words may be wrong.</p>` : '';
+
+  const crisis = CRISIS_LINES.map((line) => `${escape(line.label)}: <strong>${escape(line.phone)}</strong>`).join('<br>');
+
+  const html = `<!doctype html><html><body style="margin:0;background:#f6f1f6;font-family:Inter,Segoe UI,Helvetica,Arial,sans-serif">
+  <div style="max-width:600px;margin:0 auto;padding:28px 16px">
+    <div style="padding:28px;border-radius:20px;background:#fff">
+      <table role="presentation" cellpadding="0" cellspacing="0"><tr>
+        <td style="width:44px;height:44px;border-radius:50%;background:${PLUM};color:#fff;text-align:center;font-weight:900;font-size:13px;letter-spacing:-.5px">${BRAND.badge}</td>
+        <td style="padding-left:12px;font-weight:800;font-size:17px;color:${INK}">${BRAND.org} <span style="font-weight:600;color:${MUTED}">Helpline</span></td>
+      </tr></table>
+      <h1 style="margin:26px 0 6px;font-size:24px;line-height:1.25;color:${INK}">Thank you for talking with ${COMPANION_NAME}</h1>
+      <p style="margin:0;color:${MUTED};font-size:14px">${escape(date)} · ${formatDuration(input.durationSec)}</p>
+
+      <div style="margin:26px 0 0;padding:22px 16px;border-radius:16px;background:#fbf3fb;text-align:center">
+        <div style="font-weight:700;color:${INK}">How helpful was this session?</div>
+        <div style="margin:4px 0 14px;font-size:13px;color:${MUTED}">1 = not helpful · 5 = very helpful</div>
+        ${stars}
+      </div>
+      ${counsellorsHtml}
+      ${transcriptHtml}
+
+      <div style="margin:32px 0 0;padding:16px;border-radius:14px;background:#fff4ed;font-size:13px;line-height:1.7;color:${INK}">
+        <strong>Need someone right now?</strong><br>${crisis}<br>Outside Ghana: <a href="${FIND_A_HELPLINE}" style="color:${PLUM}">findahelpline.com</a>
+      </div>
+    </div>
+    <p style="margin:16px 8px 0;font-size:11px;line-height:1.6;color:${MUTED};text-align:center">
+      You asked for this email at the end of your session. ${BRAND.product} does not keep a copy of your conversation.
+      ${COMPANION_NAME} is an AI companion, not a therapist or emergency service.
+    </p>
+  </div></body></html>`;
+
+  const text = [
+    `Thank you for talking with ${COMPANION_NAME} (${BRAND.product}).`,
+    `${date} · ${formatDuration(input.durationSec)}`,
+    '',
+    'How helpful was this session? Choose 1 (not helpful) to 5 (very helpful):',
+    ...[1, 2, 3, 4, 5].map((score) => `${score}: ${input.rateUrl(score)}`),
+    ...(input.counsellors.length ? [
+      '', `Counsellors ${COMPANION_NAME} suggested (demo profiles):`,
+      ...input.counsellors.map((c) => `- ${c.name}, ${c.title}. ★ ${c.rating.toFixed(1)} (${c.reviewCount} reviews), GH₵${c.priceGhs} per ${c.sessionMinutes} min. ${counsellorProfileUrl(c.id)}`),
+      `Review full profiles and book in the ${BRAND.org} app: ${APP_DOWNLOAD_URL}`,
+    ] : []),
+    ...(input.transcript?.length ? ['', 'Your conversation:', ...input.transcript.map((l) => `${l.role === 'assistant' ? COMPANION_NAME : 'You'}: ${l.text}`)] : []),
+    '',
+    'Need someone right now?',
+    ...CRISIS_LINES.map((line) => `${line.label}: ${line.phone}`),
+    `Outside Ghana: ${FIND_A_HELPLINE}`,
+  ].join('\n');
+
+  return { subject, html, text };
+}
+
+export function parseTranscript(value: unknown): TranscriptLine[] | null {
+  if (!Array.isArray(value) || value.length > 600) return null;
+  const lines: TranscriptLine[] = [];
+  let total = 0;
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null) return null;
+    const { role, text } = item as Record<string, unknown>;
+    if ((role !== 'user' && role !== 'assistant') || typeof text !== 'string') return null;
+    const clean = text.trim().slice(0, 4000);
+    total += clean.length;
+    if (total > 100_000) return null;
+    if (clean) lines.push({ role, text: clean });
+  }
+  return lines;
+}

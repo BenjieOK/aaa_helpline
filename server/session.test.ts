@@ -1,0 +1,89 @@
+/** Tests: session tickets, one-email-per-session, rating tokens, counsellor matching, availability, email escaping and input validation. */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { COUNSELLORS, matchCounsellors, nextOpening, weeklyHours } from '../shared/counsellors.js';
+import { buildSessionEmail, parseTranscript } from './mail.js';
+import { parseRating } from './ratings.js';
+import { claimSessionEmail, newSessionTicket, ratingToken, readRatingToken, readSessionTicket } from './tickets.js';
+
+const SECRET = 'x'.repeat(40);
+
+test('session tickets verify, expire, and resist tampering', () => {
+  const { sessionId, ticket } = newSessionTicket(SECRET, 1_000);
+  assert.equal(readSessionTicket(ticket, SECRET, 2_000), sessionId);
+  assert.equal(readSessionTicket(ticket, 'y'.repeat(40), 2_000), null);
+  assert.equal(readSessionTicket(ticket, SECRET, 1_000 + 4 * 3600_000), null);
+  assert.equal(readSessionTicket(ticket.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A')), SECRET, 2_000), null);
+  assert.equal(readSessionTicket(`${ticket}.extra`, SECRET, 2_000), null);
+});
+
+test('each session can send only one email', () => {
+  const { sessionId } = newSessionTicket(SECRET);
+  assert.equal(claimSessionEmail(sessionId), true);
+  assert.equal(claimSessionEmail(sessionId), false);
+});
+
+test('rating tokens are bound to their session', () => {
+  const token = ratingToken('abc', SECRET);
+  assert.equal(readRatingToken(token, SECRET), 'abc');
+  assert.equal(readRatingToken(token.replace('abc', 'abd'), SECRET), null);
+});
+
+test('counsellor matching prefers specialty, language and format', () => {
+  const [top] = matchCounsellors({ concerns: ['academic', 'anxiety'], language: 'Hausa', format: 'video' });
+  assert.equal(top.id, 'demo-4');
+  assert.deepEqual(top.matched.sort(), ['academic', 'anxiety']);
+  const urgent = matchCounsellors({ concerns: ['self_harm'], urgent: true });
+  assert.ok(urgent.length > 0 && urgent.every((c) => c.crisisTrained));
+  assert.equal(matchCounsellors({ concerns: ['not_a_concern'] }).length, 3, 'unknown concerns fall back to top-rated');
+  assert.ok(COUNSELLORS.length >= 18);
+  const cheap = matchCounsellors({ concerns: ['stress'], maxPriceGhs: 100 });
+  assert.ok(cheap[0].priceGhs <= 100, 'budget pushes affordable professionals first');
+});
+
+test('every profile has hours, testimonials and sane data', () => {
+  for (const c of COUNSELLORS) {
+    assert.ok(c.schedule.length > 0, `${c.id} has hours`);
+    assert.ok(c.testimonials.length >= 2, `${c.id} has testimonials`);
+    assert.ok(c.rating >= 1 && c.rating <= 5 && c.priceGhs > 0 && c.sessionMinutes > 0, `${c.id} values`);
+    assert.ok(nextOpening(c), `${c.id} has an opening within a week`);
+  }
+  assert.equal(new Set(COUNSELLORS.map((c) => c.id)).size, COUNSELLORS.length, 'ids are unique');
+});
+
+test('next opening respects the time of day and rolls to the next working day', () => {
+  const akosua = COUNSELLORS.find((c) => c.id === 'demo-1')!; // Mon/Wed/Fri 09-13, Tue/Thu 14-18
+  // Monday 2026-12-07 08:10 GMT: opens at 09:00 today.
+  assert.equal(nextOpening(akosua, new Date('2026-12-07T08:10:00Z'))?.label, 'Today 09:00');
+  // Monday 10:20: next full hour inside the block.
+  assert.equal(nextOpening(akosua, new Date('2026-12-07T10:20:00Z'))?.label, 'Today 11:00');
+  // Monday 12:45: block nearly over, so Tuesday afternoon.
+  assert.equal(nextOpening(akosua, new Date('2026-12-07T12:45:00Z'))?.label, 'Tomorrow 14:00');
+  // Saturday: next is Monday.
+  assert.equal(nextOpening(akosua, new Date('2026-12-12T12:00:00Z'))?.label, 'Mon 09:00');
+  const daily = COUNSELLORS.find((c) => c.id === 'demo-18')!;
+  assert.ok(weeklyHours(daily).every((row) => row.ranges.length === 1), 'Sun-Sat covers every day');
+});
+
+test('session email escapes transcript text and includes rating links', () => {
+  const email = buildSessionEmail({
+    startedAt: new Date('2026-12-05T12:00:00Z'),
+    durationSec: 300,
+    rateUrl: (score) => `https://example.test/rate?t=tok&s=${score}`,
+    counsellors: COUNSELLORS.slice(0, 1),
+    transcript: [{ role: 'user', text: '<script>alert(1)</script>' }],
+  });
+  assert.doesNotMatch(email.html, /<script>/);
+  assert.match(email.html, /&lt;script&gt;/);
+  for (const score of [1, 2, 3, 4, 5]) assert.match(email.html, new RegExp(`s=${score}`));
+  assert.match(email.html, /0800 678 678/);
+  assert.match(email.text, /5 minutes/);
+});
+
+test('transcripts and ratings are validated', () => {
+  assert.equal(parseTranscript([{ role: 'system', text: 'x' }]), null);
+  assert.deepEqual(parseTranscript([{ role: 'user', text: ' hi ' }, { role: 'assistant', text: '' }]), [{ role: 'user', text: 'hi' }]);
+  assert.equal(parseRating({ score: 6 }), null);
+  assert.equal(parseRating({ score: 2.5 }), null);
+  assert.deepEqual(parseRating({ score: 4, comment: '  kind  ' }), { score: 4, comment: 'kind' });
+});
