@@ -1,0 +1,923 @@
+/**
+ * Mood check-in: the first home tab, modelled on a "state of mind" log.
+ *
+ *   1. Start:    log an Emotion (right now) or a Mood (overall today); past check-ins,
+ *                insights and reminder settings.
+ *   2. Scale:    a slider from Depressed to Excited. The particle sphere from the
+ *                session screen changes colour and liveliness as it moves. Optionally
+ *                the camera reads the person's expression on the device and suggests a point.
+ *   3. Feelings: what best describes it (chips that suit the chosen point).
+ *   4. Triggers: what's behind it, where they are, and an optional private note.
+ *   5. Done:     a summary. Sad check-ins offer Ayuda, a counsellor and, at the
+ *                Depressed end, the crisis lines.
+ *   Insights:    patterns for 7 days / 30 days / all time (time of day, places,
+ *                what lifts them, what brings them down, what sets off anger), a
+ *                safety-first recommendation and, on request, an AI summary.
+ *
+ * Check-ins are stored on this device only (see moodLog.ts).
+ */
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { BRAND, COMPANION_NAME } from '../shared/brand';
+import type { Counsellor } from '../shared/counsellors';
+import {
+  analyseMoods, dailyAverages, DEFAULT_MOOD_VALUE, describeForAyuda, FACE_SUGGESTIONS, FEELINGS_SHOWN, feelingsFor,
+  inPeriod, isSad, levelIndex, levelOf, MOOD_LEVELS, moodTint, moreCautious, needsSupport, PLACES, placeIcon,
+  suggestedConcern, TIMES_OF_DAY, TRIGGERS, triggerIcon,
+  type FaceRead, type MoodAnalysis, type MoodEntry, type MoodKind, type Pattern, type RecommendationKind,
+} from '../shared/mood';
+import { minuteLabel, REMINDER_INTERVALS } from '../shared/reminders';
+import { CounsellorProfile, DirectorySheet } from './Counsellors';
+import { EXPRESSIONS } from './expression';
+import { loadMoodLog, saveMoodLog } from './moodLog';
+import { Orb } from './Orb';
+import {
+  disableReminders, enableReminders, loadReminderSettings, needsHomeScreen, notificationsSupported,
+  testReminder, useLocalReminders, type ReminderSettings,
+} from './reminders';
+import { CrisisContacts, Icon, LogoBadge, Sheet } from './ui';
+import { useCamera } from './useCamera';
+
+type Step = 'start' | 'scale' | 'feelings' | 'triggers' | 'done' | 'insights';
+
+const KIND_COPY: Record<MoodKind, { title: string; prompt: string; detail: string; icon: string }> = {
+  emotion: { title: 'Emotion', prompt: "Choose how you're feeling right now", detail: 'How you feel right now', icon: 'schedule' },
+  mood: { title: 'Mood', prompt: "Choose how you've felt overall today", detail: "How you've felt overall today", icon: 'wb_twilight' },
+};
+
+const PERIODS: { days: number | null; label: string; long: string }[] = [
+  { days: 7, label: '7 days', long: 'last 7 days' },
+  { days: 30, label: '30 days', long: 'last 30 days' },
+  { days: null, label: 'All time', long: 'all your check-ins' },
+];
+
+const timeLabel = (date: Date) => date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+function dayLabel(date: Date): string {
+  const today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+  if (date.toDateString() === today.toDateString()) return 'Today';
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  if (date.toDateString() === tomorrow.toDateString()) return 'Tomorrow';
+  return date.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+/** A small CSS-only sphere in a check-in's colour, for lists and the week strip. */
+function MoodDot({ value, size = 34 }: { value: number; size?: number }) {
+  const tint = moodTint(value);
+  return <span className="mood-dot" aria-hidden="true" style={{ '--tint-a': tint.a, '--tint-b': tint.b, width: size, height: size } as CSSProperties} />;
+}
+
+/** Back / title / close row used inside the flow. */
+function FlowNav({ title, onBack, onClose }: { title?: string; onBack?: () => void; onClose: () => void }) {
+  return (
+    <div className="mood-nav">
+      {onBack ? <button type="button" className="glass-button" onClick={onBack} aria-label="Back"><Icon>chevron_left</Icon></button> : <span />}
+      <strong>{title}</strong>
+      <button type="button" className="glass-button" onClick={onClose} aria-label="Close"><Icon>close</Icon></button>
+    </div>
+  );
+}
+
+/** Selectable chips (multi-select unless the caller toggles one value). */
+function Chips({ options, selected, onToggle, icons, label }: {
+  options: string[];
+  selected: string[];
+  onToggle: (option: string) => void;
+  icons?: (option: string) => string;
+  label: string;
+}) {
+  return (
+    <div className="mood-chips" role="group" aria-label={label}>
+      {options.map((option) => {
+        const on = selected.includes(option);
+        return (
+          <button key={option} type="button" className={on ? 'is-on' : ''} aria-pressed={on} onClick={() => onToggle(option)}>
+            {icons && <Icon>{icons(option)}</Icon>}
+            {option}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** One-line description of a period for Ayuda (fixed labels only, never notes). */
+function describePeriodForAyuda(analysis: MoodAnalysis, period: string): string {
+  const parts = [`Over the ${period} they logged ${analysis.count} check-ins, mostly "${levelOf(analysis.average).label}"`];
+  if (analysis.lowers.length) parts.push(`often brought down by: ${analysis.lowers.map((p) => p.label).join(', ')}`);
+  if (analysis.lifts.length) parts.push(`lifted by: ${analysis.lifts.map((p) => p.label).join(', ')}`);
+  if (analysis.anger.length) parts.push(`anger came with: ${analysis.anger.map((p) => p.label).join(', ')}`);
+  return parts.join('; ');
+}
+
+/** The mood check-in tab. `onTalk` switches to the session tab with a short description for Ayuda. */
+export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
+  tabs: ReactNode;
+  dark: boolean;
+  onToggleTheme: () => void;
+  onTalk: (context: string, label: string) => void;
+}) {
+  const [log, setLog] = useState<MoodEntry[]>(loadMoodLog);
+  const [step, setStep] = useState<Step>('start');
+  const [kind, setKind] = useState<MoodKind>('emotion');
+  const [value, setValue] = useState(DEFAULT_MOOD_VALUE);
+  const [feelings, setFeelings] = useState<string[]>([]);
+  const [triggers, setTriggers] = useState<string[]>([]);
+  const [place, setPlace] = useState<string | undefined>();
+  const [note, setNote] = useState('');
+  const [showAllFeelings, setShowAllFeelings] = useState(false);
+  const [saved, setSaved] = useState<MoodEntry | null>(null);
+  const [sheet, setSheet] = useState<'crisis' | 'directory' | 'reminders' | null>(null);
+  const [directoryConcern, setDirectoryConcern] = useState('');
+  const [profile, setProfile] = useState<Counsellor | null>(null);
+  const [reminders, setReminders] = useState<ReminderSettings>(loadReminderSettings);
+  const [now, setNow] = useState(() => new Date());
+  const camera = useCamera();
+  const faceRef = useRef<FaceRead | undefined>(undefined);
+  const pulseRef = useRef(0);
+  const mainRef = useRef<HTMLElement>(null);
+
+  useLocalReminders(reminders);
+
+  // Keep the clock on the Emotion option current.
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 20_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => { mainRef.current?.scrollTo({ top: 0 }); }, [step]);
+
+  // The camera is only for the scale step: turn it off when moving on.
+  useEffect(() => { if (step !== 'scale') camera.stop(); }, [step]);
+
+  // Remember the latest expression seen while logging, to save with the check-in.
+  const face: FaceRead | null = camera.on && camera.faceVisible ? camera.expression : null;
+  if (face) faceRef.current = face;
+
+  const tint = moodTint(value);
+  const level = levelOf(value);
+  const feelingOptions = feelingsFor(value);
+  const visibleFeelings = showAllFeelings ? feelingOptions : feelingOptions.slice(0, FEELINGS_SHOWN);
+  const week = useMemo(() => dailyAverages(log), [log]);
+
+  // Moving the slider sends a small ripple through the sphere.
+  const getLevel = () => {
+    pulseRef.current *= 0.93;
+    return pulseRef.current;
+  };
+
+  const resetFlow = () => {
+    setStep('start');
+    setValue(DEFAULT_MOOD_VALUE);
+    setFeelings([]);
+    setTriggers([]);
+    setPlace(undefined);
+    setNote('');
+    setShowAllFeelings(false);
+    faceRef.current = undefined;
+  };
+
+  const changeValue = (next: number) => {
+    // Feelings chosen for the other side of the scale no longer fit.
+    if (feelingsFor(next) !== feelingsFor(value)) setFeelings([]);
+    pulseRef.current = Math.min(0.55, pulseRef.current + 0.12);
+    setValue(next);
+  };
+
+  /** Moves the slider to where the face reading suggests and pre-selects a matching feeling. */
+  const useFace = (read: FaceRead) => {
+    const suggestion = FACE_SUGGESTIONS[read];
+    if (suggestion.value === null) return;
+    changeValue(suggestion.value);
+    setFeelings(suggestion.feelings.filter((f) => feelingsFor(suggestion.value!).includes(f)));
+  };
+
+  const toggle = (list: string[], set: (next: string[]) => void) => (option: string) =>
+    set(list.includes(option) ? list.filter((item) => item !== option) : [...list, option]);
+
+  const save = () => {
+    const entry: MoodEntry = {
+      id: crypto.randomUUID?.() ?? String(Date.now()),
+      kind,
+      value: Math.round(value * 1000) / 1000,
+      feelings,
+      triggers,
+      place,
+      face: faceRef.current,
+      note: note.trim() ? note.trim().slice(0, 1000) : undefined,
+      at: new Date().toISOString(),
+    };
+    const next = [entry, ...log];
+    setLog(next);
+    saveMoodLog(next);
+    setSaved(entry);
+    setStep('done');
+  };
+
+  const remove = (id: string) => {
+    const next = log.filter((entry) => entry.id !== id);
+    setLog(next);
+    saveMoodLog(next);
+  };
+
+  const clearAll = () => {
+    if (!window.confirm('Delete all your check-ins from this device? This cannot be undone.')) return;
+    setLog([]);
+    saveMoodLog([]);
+  };
+
+  const openDirectory = (concern: string) => {
+    setDirectoryConcern(concern);
+    setSheet('directory');
+  };
+
+  const shownValue = step === 'done' && saved ? saved.value : step === 'start' || step === 'insights' ? (log[0]?.value ?? value) : value;
+  const shownTint = moodTint(shownValue);
+  // Text on a selected chip: white on the blue (sad) side, dark on the green-to-coral (happy) side.
+  const pageStyle = {
+    '--tint-a': shownTint.a, '--tint-b': shownTint.b, '--tint-ink': levelIndex(shownValue) >= 3 ? '#14101a' : '#ffffff',
+  } as CSSProperties;
+
+  return (
+    <div className={`mood-page step-${step}`} style={pageStyle}>
+      <div className="mood-backdrop" aria-hidden="true" />
+
+      <header className="mood-top">
+        <a className="badge-link" href="/mood" aria-label={`${BRAND.product}, home`}><LogoBadge size={48} /></a>
+        {tabs}
+        <div className="mood-top-actions">
+          <button
+            type="button"
+            className={`glass-button ${reminders.enabled ? 'is-on' : ''}`}
+            onClick={() => setSheet('reminders')}
+            aria-label={reminders.enabled ? 'Check-in reminders are on. Change them' : 'Set check-in reminders'}
+            title="Reminders"
+          >
+            <Icon>{reminders.enabled ? 'notifications_active' : 'notifications'}</Icon>
+          </button>
+          <button type="button" className="glass-button" onClick={onToggleTheme} aria-label={`Use ${dark ? 'light' : 'dark'} theme`}>
+            <Icon>{dark ? 'light_mode' : 'dark_mode'}</Icon>
+          </button>
+        </div>
+      </header>
+
+      <main className="mood-main" ref={mainRef}>
+        <h1 className="sr-only">Mood check-in</h1>
+
+        {step === 'start' && (
+          <section className="mood-card">
+            <div className="mood-bloom" aria-hidden="true">
+              {MOOD_LEVELS.map((item, i) => (
+                <MoodDot key={item.label} value={i / (MOOD_LEVELS.length - 1)} size={[30, 46, 24, 64, 38, 52, 28, 42][i]} />
+              ))}
+            </div>
+            <h2 className="mood-title">Log an emotion or mood</h2>
+            <div className="mood-options" role="radiogroup" aria-label="What would you like to log?">
+              {(['emotion', 'mood'] as MoodKind[]).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={kind === option}
+                  className={`mood-option ${kind === option ? 'is-on' : ''}`}
+                  onClick={() => setKind(option)}
+                >
+                  <span className="mood-option-kind"><Icon>{KIND_COPY[option].icon}</Icon>{KIND_COPY[option].title}</span>
+                  <strong>{KIND_COPY[option].detail}</strong>
+                  {option === 'emotion' && <span className="mood-option-time">{timeLabel(now)}</span>}
+                  {kind === option && <span className="mood-check"><Icon>check</Icon></span>}
+                </button>
+              ))}
+            </div>
+            <button type="button" className="call-button mood-next" onClick={() => setStep('scale')}>Next</button>
+
+            {!reminders.enabled && (
+              <button type="button" className="mood-reminder-cta" onClick={() => setSheet('reminders')}>
+                <Icon>notifications</Icon>
+                <span><strong>Remind me to check in</strong><small>Get a gentle notification on your phone or computer.</small></span>
+                <Icon>chevron_right</Icon>
+              </button>
+            )}
+
+            <MoodHistory log={log} week={week} onRemove={remove} onClear={clearAll} onInsights={() => setStep('insights')} />
+          </section>
+        )}
+
+        {step === 'scale' && (
+          <section className="mood-card is-scale">
+            <FlowNav title={KIND_COPY[kind].title} onBack={() => setStep('start')} onClose={resetFlow} />
+            <h2 className="mood-prompt">{KIND_COPY[kind].prompt}</h2>
+            <Orb mode="listening" dark={dark} getLevel={getLevel} tint={tint} className="orb-mood" />
+            <p className="mood-level" aria-live="polite">{level.label}</p>
+            <div className="mood-slider">
+              <input
+                type="range"
+                min={0}
+                max={1000}
+                step={1}
+                value={Math.round(value * 1000)}
+                onChange={(event) => changeValue(Number(event.target.value) / 1000)}
+                aria-label="How you feel, from depressed to excited"
+                aria-valuetext={level.label}
+              />
+              <div className="mood-slider-ends"><span>Depressed</span><span>Excited</span></div>
+            </div>
+            <FaceReader camera={camera} face={face} onUse={useFace} />
+            <button type="button" className="call-button mood-next" onClick={() => setStep('feelings')}>Next</button>
+          </section>
+        )}
+
+        {step === 'feelings' && (
+          <section className="mood-card">
+            <FlowNav onBack={() => setStep('scale')} onClose={resetFlow} />
+            <div className="mood-mini">
+              <Orb mode="listening" dark={dark} getLevel={getLevel} tint={tint} className="orb-mini" />
+              <p className="mood-level">{level.label}</p>
+            </div>
+            <h2 className="mood-question">What best describes this feeling?</h2>
+            <p className="mood-hint">Choose as many as fit.</p>
+            <Chips label="Feelings" options={visibleFeelings} selected={feelings} onToggle={toggle(feelings, setFeelings)} />
+            {feelingOptions.length > FEELINGS_SHOWN && (
+              <button type="button" className="mood-more" onClick={() => setShowAllFeelings((open) => !open)}>
+                {showAllFeelings ? 'Show less' : 'Show more'} <Icon>{showAllFeelings ? 'expand_less' : 'chevron_right'}</Icon>
+              </button>
+            )}
+            <button type="button" className="call-button mood-next" onClick={() => setStep('triggers')}>
+              {feelings.length ? 'Next' : 'Skip'}
+            </button>
+          </section>
+        )}
+
+        {step === 'triggers' && (
+          <section className="mood-card">
+            <FlowNav onBack={() => setStep('feelings')} onClose={resetFlow} />
+            <div className="mood-mini">
+              <Orb mode="listening" dark={dark} getLevel={getLevel} tint={tint} className="orb-mini" />
+              <p className="mood-level">{level.label}</p>
+              {feelings.length > 0 && <p className="mood-sub">{feelings.join(', ')}</p>}
+            </div>
+            <h2 className="mood-question">What's behind this?</h2>
+            <p className="mood-hint">Choose what's having the biggest impact on you, or what happened before you felt this way.</p>
+            <Chips label="Triggers and events" options={TRIGGERS.map((t) => t.label)} selected={triggers} onToggle={toggle(triggers, setTriggers)} icons={triggerIcon} />
+            <h2 className="mood-question">Where are you?</h2>
+            <p className="mood-hint">Helps you see where you tend to feel better or worse. Your location is never read.</p>
+            <Chips
+              label="Where you are"
+              options={PLACES.map((p) => p.label)}
+              selected={place ? [place] : []}
+              onToggle={(option) => setPlace((current) => (current === option ? undefined : option))}
+              icons={placeIcon}
+            />
+            <label className="mood-note" htmlFor="mood-note">
+              What happened? <span>(optional, stays on this device)</span>
+            </label>
+            <textarea
+              id="mood-note"
+              rows={3}
+              maxLength={1000}
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              placeholder="A few words about what led to this…"
+            />
+            <button type="button" className="call-button mood-next" onClick={save}>Done</button>
+          </section>
+        )}
+
+        {step === 'done' && saved && (
+          <section className="mood-card is-done">
+            <Orb mode="listening" dark={dark} getLevel={getLevel} tint={moodTint(saved.value)} className="orb-mini" />
+            <p className="mood-saved"><Icon>check_circle</Icon> Logged</p>
+            <h2 className="mood-title">{levelOf(saved.value).label}</h2>
+            <p className="mood-sub">
+              {KIND_COPY[saved.kind].detail} · {timeLabel(new Date(saved.at))}{saved.place ? ` · ${saved.place}` : ''}
+            </p>
+            {(saved.feelings.length > 0 || saved.triggers.length > 0 || saved.face) && (
+              <div className="mood-tags">
+                {saved.feelings.map((f) => <span key={f}>{f}</span>)}
+                {saved.triggers.map((t) => <span key={t} className="is-trigger"><Icon>{triggerIcon(t)}</Icon>{t}</span>)}
+                {saved.face && <span className="is-trigger"><Icon>{EXPRESSIONS[saved.face].icon}</Icon>Face looked {EXPRESSIONS[saved.face].label.toLowerCase()}</span>}
+              </div>
+            )}
+
+            <DoneMessage
+              entry={saved}
+              onTalk={() => onTalk(describeForAyuda(saved), levelOf(saved.value).label)}
+              onDirectory={() => openDirectory(suggestedConcern(saved))}
+              onCrisis={() => setSheet('crisis')}
+            />
+
+            <div className="mood-done-links">
+              <button type="button" className="sheet-secondary" onClick={() => { resetFlow(); setSaved(null); }}>
+                <Icon>history</Icon> See all check-ins
+              </button>
+              {log.length >= 2 && (
+                <button type="button" className="sheet-secondary" onClick={() => { resetFlow(); setSaved(null); setStep('insights'); }}>
+                  <Icon>insights</Icon> See insights
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
+        {step === 'insights' && (
+          <Insights
+            log={log}
+            onBack={() => setStep('start')}
+            onTalk={onTalk}
+            onDirectory={openDirectory}
+            onCrisis={() => setSheet('crisis')}
+          />
+        )}
+      </main>
+
+      <p className="voice-footnote">Check-ins are saved only on this device. {COMPANION_NAME} is an AI companion, not a therapist or emergency service.</p>
+
+      {sheet === 'crisis' && (
+        <Sheet title="You deserve support right now" icon="support" tone="crisis" onClose={() => setSheet(null)}>
+          <p className="sheet-copy">If you are struggling or may not be safe, a real person can help in ways an app cannot.</p>
+          <CrisisContacts />
+        </Sheet>
+      )}
+      {sheet === 'directory' && (
+        <DirectorySheet onClose={() => setSheet(null)} onOpen={setProfile} initialConcern={directoryConcern} />
+      )}
+      {sheet === 'reminders' && (
+        <ReminderSheet settings={reminders} onChange={setReminders} onClose={() => setSheet(null)} />
+      )}
+      {profile && <CounsellorProfile counsellor={profile} onClose={() => setProfile(null)} />}
+    </div>
+  );
+}
+
+/** Optional on-device expression reading on the scale step, with a "Use this" suggestion. */
+function FaceReader({ camera, face, onUse }: {
+  camera: ReturnType<typeof useCamera>;
+  face: FaceRead | null;
+  onUse: (face: FaceRead) => void;
+}) {
+  if (!camera.on) {
+    return (
+      <div className="face-reader">
+        <button type="button" className="face-start" onClick={camera.toggle} disabled={camera.starting}>
+          <Icon>face</Icon> {camera.starting ? 'Starting camera…' : 'Read my expression'}
+        </button>
+        <p className="mood-small"><Icon>lock</Icon> Uses your camera on this device only. Nothing is recorded or sent.</p>
+        {camera.error && <p className="form-error" role="alert">{camera.error}</p>}
+      </div>
+    );
+  }
+  const suggestion = face ? FACE_SUGGESTIONS[face] : null;
+  return (
+    <div className="face-reader is-on">
+      <video ref={camera.attachVideo} autoPlay playsInline muted aria-label="Your camera preview" />
+      <div className="face-copy" aria-live="polite">
+        {face && suggestion ? (
+          <>
+            <strong><Icon>{EXPRESSIONS[face].icon}</Icon> You look {suggestion.label}</strong>
+            <span>{suggestion.value === null ? 'Move the slider to where it feels right.' : `That's close to "${levelOf(suggestion.value).label}". Does that fit?`}</span>
+          </>
+        ) : (
+          <span>{camera.readerReady ? 'Looking for your face…' : 'Starting expression reading…'}</span>
+        )}
+      </div>
+      {face && suggestion && suggestion.value !== null && (
+        <button type="button" className="face-use" onClick={() => onUse(face)}>Use this</button>
+      )}
+      <button type="button" className="glass-button small" onClick={camera.stop} aria-label="Turn camera off"><Icon>videocam_off</Icon></button>
+    </div>
+  );
+}
+
+/** What to offer after saving: support for sad check-ins, a light word for happy ones. */
+function DoneMessage({ entry, onTalk, onDirectory, onCrisis }: {
+  entry: MoodEntry;
+  onTalk: () => void;
+  onDirectory: () => void;
+  onCrisis: () => void;
+}) {
+  const heavy = needsSupport(entry);
+  const talk = (
+    <button type="button" className="call-button" onClick={onTalk}>
+      <Icon>graphic_eq</Icon> Talk to {COMPANION_NAME} about this
+    </button>
+  );
+
+  if (heavy) {
+    return (
+      <div className="mood-support is-heavy">
+        <p><strong>That sounds really heavy.</strong> You don't have to carry it alone. {COMPANION_NAME} can listen now, and a counsellor can help you work through it.</p>
+        {talk}
+        <div className="mood-support-row">
+          <button type="button" className="sheet-secondary" onClick={onDirectory}><Icon>groups</Icon> Find a counsellor</button>
+          <button type="button" className="urgent-button" onClick={onCrisis}><Icon>support</Icon> Urgent help</button>
+        </div>
+        <p className="mood-small">{COMPANION_NAME} will know what you logged here, but not your note.</p>
+      </div>
+    );
+  }
+  if (isSad(entry.value)) {
+    return (
+      <div className="mood-support">
+        <p>Thank you for checking in. Naming a feeling is a good first step. Would it help to talk it through?</p>
+        {talk}
+        <button type="button" className="sheet-secondary" onClick={onDirectory}><Icon>groups</Icon> Find a counsellor</button>
+        <p className="mood-small">{COMPANION_NAME} will know what you logged here, but not your note.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="mood-support is-light">
+      <p>{levelIndex(entry.value) >= 4 ? 'Good to hear. Noticing what lifts you makes it easier to come back to.' : 'Thanks for checking in. Small, regular check-ins help you spot patterns over time.'}</p>
+    </div>
+  );
+}
+
+/** Past check-ins: a seven-day strip and the list, with a way into Insights. */
+function MoodHistory({ log, week, onRemove, onClear, onInsights }: {
+  log: MoodEntry[];
+  week: { date: Date; value: number | null }[];
+  onRemove: (id: string) => void;
+  onClear: () => void;
+  onInsights: () => void;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  if (!log.length) {
+    return (
+      <section className="mood-history is-empty">
+        <p>Your check-ins will appear here. A quick check-in each day helps you notice patterns and what affects how you feel.</p>
+      </section>
+    );
+  }
+  const shown = showAll ? log : log.slice(0, 8);
+
+  return (
+    <section className="mood-history" aria-labelledby="mood-history-title">
+      <div className="mood-history-head">
+        <h2 id="mood-history-title">Your check-ins</h2>
+        <button type="button" className="mood-insights-button" onClick={onInsights}><Icon>insights</Icon> Insights</button>
+      </div>
+
+      <ol className="mood-week" aria-label="The last seven days">
+        {week.map(({ date, value }) => (
+          <li key={date.toISOString()}>
+            {value === null ? <span className="mood-dot is-empty" aria-hidden="true" /> : <MoodDot value={value} size={30} />}
+            <span aria-hidden="true">{date.toLocaleDateString([], { weekday: 'narrow' })}</span>
+            <span className="sr-only">{date.toLocaleDateString([], { weekday: 'long' })}: {value === null ? 'no check-in' : levelOf(value).label}</span>
+          </li>
+        ))}
+      </ol>
+
+      <ul className="mood-list">
+        {shown.map((entry) => {
+          const at = new Date(entry.at);
+          return (
+            <li key={entry.id}>
+              <MoodDot value={entry.value} />
+              <div>
+                <strong>{levelOf(entry.value).label}</strong>
+                <span className="mood-list-meta">{KIND_COPY[entry.kind].title} · {dayLabel(at)}, {timeLabel(at)}{entry.place ? ` · ${entry.place}` : ''}</span>
+                {(entry.feelings.length > 0 || entry.triggers.length > 0) && (
+                  <span className="mood-list-tags">{[...entry.feelings, ...entry.triggers].join(' · ')}</span>
+                )}
+                {entry.note && <span className="mood-list-note">“{entry.note}”</span>}
+              </div>
+              <button type="button" className="glass-button small" onClick={() => onRemove(entry.id)} aria-label={`Delete the check-in from ${dayLabel(at)} at ${timeLabel(at)}`}>
+                <Icon>delete</Icon>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="mood-history-actions">
+        {log.length > shown.length && <button type="button" className="sheet-secondary" onClick={() => setShowAll(true)}>Show all {log.length}</button>}
+        <button type="button" className="sheet-secondary" onClick={onClear}><Icon>delete_sweep</Icon> Clear all</button>
+      </div>
+      <p className="mood-small"><Icon>lock</Icon> Saved only in this browser. Nothing is sent to {BRAND.org} unless you ask for an AI summary.</p>
+    </section>
+  );
+}
+
+type AiInsight = { summary: string; patterns: string[]; recommendation: { kind: RecommendationKind; text: string }; tips: string[] };
+
+const RECOMMENDATION_COPY: Record<RecommendationKind, { title: string; icon: string }> = {
+  counsellor: { title: 'Consider talking to a counsellor', icon: 'support_agent' },
+  watch: { title: 'Keep an eye on how you feel', icon: 'visibility' },
+  keep_going: { title: 'Keep up the good energy', icon: 'bolt' },
+};
+
+/** A list of patterns, each with its average mood. */
+function PatternRows({ rows, label }: { rows: (Pattern & { icon: string; sub?: string })[]; label: string }) {
+  const best = rows.reduce<Pattern | null>((top, row) => (!top || row.average > top.average ? row : top), null);
+  const worst = rows.reduce<Pattern | null>((low, row) => (!low || row.average < low.average ? row : low), null);
+  return (
+    <ul className="insight-rows" aria-label={label}>
+      {rows.map((row) => (
+        <li key={row.label}>
+          <span className="insight-row-icon"><Icon>{row.icon}</Icon></span>
+          <span className="insight-row-name">{row.label}{row.sub && <small>{row.sub}</small>}</span>
+          <span className="insight-row-mood"><MoodDot value={row.average} size={20} />{levelOf(row.average).label}</span>
+          <span className="insight-row-count">{row.count}×</span>
+          {rows.length > 1 && row === best && <span className="insight-flag is-best">Happiest</span>}
+          {rows.length > 1 && row === worst && worst !== best && <span className="insight-flag is-worst">Hardest</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Patterns for a period, the recommendation, and an optional AI summary. */
+function Insights({ log, onBack, onTalk, onDirectory, onCrisis }: {
+  log: MoodEntry[];
+  onBack: () => void;
+  onTalk: (context: string, label: string) => void;
+  onDirectory: (concern: string) => void;
+  onCrisis: () => void;
+}) {
+  const [periodIndex, setPeriodIndex] = useState(0);
+  const [ai, setAi] = useState<AiInsight | null>(null);
+  const [aiState, setAiState] = useState<'idle' | 'loading' | 'error'>('idle');
+  const [aiError, setAiError] = useState('');
+  const period = PERIODS[periodIndex];
+  const entries = useMemo(() => inPeriod(log, period.days), [log, period.days]);
+  const analysis = useMemo(() => analyseMoods(entries), [entries]);
+
+  useEffect(() => { setAi(null); setAiState('idle'); }, [periodIndex, log]);
+
+  const askAi = async () => {
+    setAiState('loading');
+    setAiError('');
+    try {
+      const response = await fetch('/api/mood/insights', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // Notes and ids stay on the device.
+        body: JSON.stringify({
+          entries: entries.slice(0, 150).map(({ kind, value, feelings, triggers, place, face, at }) => ({ kind, value, feelings, triggers, place, face, at })),
+          periodLabel: period.long,
+          tzOffset: new Date().getTimezoneOffset(),
+        }),
+      });
+      const result = await response.json().catch(() => ({})) as AiInsight & { error?: string };
+      if (!response.ok) throw new Error(result.error || 'The summary could not be written right now.');
+      setAi(result);
+      setAiState('idle');
+    } catch (error) {
+      setAiError(error instanceof Error ? error.message : 'The summary could not be written right now.');
+      setAiState('error');
+    }
+  };
+
+  const kind = analysis ? (ai ? moreCautious(ai.recommendation.kind, analysis.recommendation.kind) : analysis.recommendation.kind) : 'keep_going';
+  const heavyInPeriod = entries.some(needsSupport);
+
+  return (
+    <section className="mood-card insights">
+      <FlowNav title="Insights" onBack={onBack} onClose={onBack} />
+      <div className="insight-periods" role="tablist" aria-label="Period">
+        {PERIODS.map((item, i) => (
+          <button key={item.label} type="button" role="tab" aria-selected={i === periodIndex} className={i === periodIndex ? 'is-on' : ''} onClick={() => setPeriodIndex(i)}>
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {!analysis || analysis.count < 2 ? (
+        <p className="insight-empty">
+          {analysis ? 'One check-in so far in this period.' : 'No check-ins in this period yet.'} Log a few more and your patterns will appear here.
+        </p>
+      ) : (
+        <>
+          <div className="insight-overview">
+            <MoodDot value={analysis.average} size={64} />
+            <div>
+              <span className="insight-kicker">Mostly</span>
+              <strong>{levelOf(analysis.average).label}</strong>
+              <span>
+                {analysis.count} check-ins · {analysis.trend > 0.08 ? 'brighter lately' : analysis.trend < -0.08 ? 'dipping lately' : 'fairly steady'}
+              </span>
+            </div>
+          </div>
+          <div className="insight-share" role="img" aria-label={`${Math.round(analysis.sadShare * 100)}% on the sad side, ${Math.round(analysis.happyShare * 100)}% on the happy side`}>
+            <span className="is-sad" style={{ flexGrow: analysis.sadShare }} />
+            <span className="is-mid" style={{ flexGrow: Math.max(0, 1 - analysis.sadShare - analysis.happyShare) }} />
+            <span className="is-happy" style={{ flexGrow: analysis.happyShare }} />
+          </div>
+          <div className="insight-share-legend" aria-hidden="true">
+            <span>Sad side {Math.round(analysis.sadShare * 100)}%</span>
+            <span>Happy side {Math.round(analysis.happyShare * 100)}%</span>
+          </div>
+
+          <RecommendationCard
+            kind={kind}
+            reasons={analysis.recommendation.reasons}
+            aiText={ai && ai.recommendation.kind === kind ? ai.recommendation.text : ''}
+            lowers={analysis.lowers.map((p) => p.label)}
+            lifts={analysis.lifts.map((p) => p.label)}
+            showCrisis={heavyInPeriod}
+            onDirectory={() => onDirectory(analysis.recommendation.concern)}
+            onTalk={() => onTalk(describePeriodForAyuda(analysis, period.long), `mostly ${levelOf(analysis.average).label.toLowerCase()} over the ${period.long}`)}
+            onCrisis={onCrisis}
+          />
+
+          <section className="insight-ai">
+            <h3><Icon>auto_awesome</Icon> {COMPANION_NAME}'s summary</h3>
+            {ai ? (
+              <>
+                <p>{ai.summary}</p>
+                {ai.patterns.length > 0 && <ul>{ai.patterns.map((item) => <li key={item}>{item}</li>)}</ul>}
+                {ai.tips.length > 0 && (
+                  <>
+                    <h4>Small things to try</h4>
+                    <ul className="insight-tips">{ai.tips.map((item) => <li key={item}><Icon>lightbulb</Icon>{item}</li>)}</ul>
+                  </>
+                )}
+                <p className="mood-small">Written by AI from your check-ins. It may get things wrong and is not a diagnosis.</p>
+              </>
+            ) : (
+              <>
+                <p className="insight-ai-intro">Get a short, written interpretation of how you've been feeling over the {period.long}, the triggers behind your happy, sad and angry moments, and what might help.</p>
+                <button type="button" className="call-button" onClick={askAi} disabled={aiState === 'loading'}>
+                  <Icon>auto_awesome</Icon> {aiState === 'loading' ? 'Writing your summary…' : 'Write my summary'}
+                </button>
+                {aiState === 'error' && <p className="form-error" role="alert">{aiError}</p>}
+                <p className="mood-small">Sends these {Math.min(entries.length, 150)} check-ins to Google Gemini, without your notes. Nothing is stored.</p>
+              </>
+            )}
+          </section>
+
+          {analysis.byTimeOfDay.length > 0 && (
+            <section className="insight-section">
+              <h3>Time of day</h3>
+              <PatternRows
+                label="Mood by time of day"
+                rows={analysis.byTimeOfDay.map((p) => {
+                  const time = TIMES_OF_DAY.find((t) => t.id === p.id)!;
+                  return { ...p, label: time.label, sub: time.hours, icon: time.icon };
+                })}
+              />
+            </section>
+          )}
+
+          {analysis.byPlace.length > 0 && (
+            <section className="insight-section">
+              <h3>Places</h3>
+              <PatternRows label="Mood by place" rows={analysis.byPlace.map((p) => ({ ...p, icon: placeIcon(p.label) }))} />
+            </section>
+          )}
+
+          <section className="insight-section">
+            <h3>Triggers</h3>
+            <TriggerGroup title="What lifts you up" icon="trending_up" items={analysis.lifts} empty="Nothing clear yet. Add what's behind your happy check-ins." />
+            <TriggerGroup title="What brings you down" icon="trending_down" items={analysis.lowers} empty="Nothing clear yet." />
+            <TriggerGroup title="What comes with anger or frustration" icon="local_fire_department" items={analysis.anger} empty="No angry or frustrated check-ins with a trigger." />
+          </section>
+
+          {analysis.faces.length > 0 && (
+            <section className="insight-section">
+              <h3>Your face while logging</h3>
+              <p className="mood-hint">
+                {analysis.faces.map((f) => `${EXPRESSIONS[f.face].label} ${f.count}×`).join(' · ')}. Read on your device; a gentle cue, not a diagnosis.
+              </p>
+            </section>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function TriggerGroup({ title, icon, items, empty }: { title: string; icon: string; items: Pattern[]; empty: string }) {
+  return (
+    <div className="trigger-group">
+      <h4><Icon>{icon}</Icon>{title}</h4>
+      {items.length ? (
+        <div className="mood-tags is-left">
+          {items.map((item) => <span key={item.label} className="is-trigger"><Icon>{triggerIcon(item.label)}</Icon>{item.label} <small>{item.count}×</small></span>)}
+        </div>
+      ) : <p className="mood-hint">{empty}</p>}
+    </div>
+  );
+}
+
+/** The recommendation: see a counsellor, keep an eye on it, or keep up the good energy. */
+function RecommendationCard({ kind, reasons, aiText, lowers, lifts, showCrisis, onDirectory, onTalk, onCrisis }: {
+  kind: RecommendationKind;
+  reasons: string[];
+  aiText: string;
+  lowers: string[];
+  lifts: string[];
+  showCrisis: boolean;
+  onDirectory: () => void;
+  onTalk: () => void;
+  onCrisis: () => void;
+}) {
+  const copy = RECOMMENDATION_COPY[kind];
+  return (
+    <section className={`insight-recommendation is-${kind}`}>
+      <h3><Icon>{copy.icon}</Icon>{copy.title}</h3>
+      {aiText ? <p>{aiText}</p> : <ul>{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
+      {kind === 'keep_going' && (lifts.length > 0 || lowers.length > 0) && (
+        <p>
+          {lifts.length > 0 && <>Keep making room for <strong>{lifts.join(', ')}</strong>. </>}
+          {lowers.length > 0 && <>Where you can, limit or prepare for <strong>{lowers.join(', ')}</strong>.</>}
+        </p>
+      )}
+      {kind === 'watch' && lowers.length > 0 && <p>Watch how <strong>{lowers.join(', ')}</strong> affect you, and plan something kind for yourself around them.</p>}
+      <div className="insight-actions">
+        {kind === 'counsellor' && <button type="button" className="call-button" onClick={onDirectory}><Icon>groups</Icon> Find a counsellor</button>}
+        <button type="button" className={kind === 'counsellor' ? 'sheet-secondary' : 'call-button'} onClick={onTalk}><Icon>graphic_eq</Icon> Talk to {COMPANION_NAME}</button>
+        {kind === 'watch' && <button type="button" className="sheet-secondary" onClick={onDirectory}><Icon>groups</Icon> Find a counsellor</button>}
+        {showCrisis && <button type="button" className="urgent-button" onClick={onCrisis}><Icon>support</Icon> Urgent help</button>}
+      </div>
+    </section>
+  );
+}
+
+/** Reminder settings: how often, between which hours, on/off and a test notification. */
+function ReminderSheet({ settings, onChange, onClose }: {
+  settings: ReminderSettings;
+  onChange: (settings: ReminderSettings) => void;
+  onClose: () => void;
+}) {
+  const pad = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+  const [everyMinutes, setEveryMinutes] = useState(settings.everyMinutes);
+  const [from, setFrom] = useState(pad(settings.fromMinute));
+  const [to, setTo] = useState(pad(settings.toMinute));
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState(settings.enabled
+    ? `Reminders are on: ${REMINDER_INTERVALS.find((o) => o.minutes === settings.everyMinutes)?.label.toLowerCase()}, ${minuteLabel(settings.fromMinute)}–${minuteLabel(settings.toMinute)}.`
+    : '');
+  const [error, setError] = useState('');
+  const toMinute = (time: string) => { const [h, m] = time.split(':').map(Number); return h * 60 + m; };
+  const homeScreen = needsHomeScreen();
+  const supported = notificationsSupported();
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try { await action(); } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : 'Something went wrong. Please try again.');
+    } finally { setBusy(false); }
+  };
+
+  const turnOn = () => run(async () => {
+    const fromMinute = toMinute(from);
+    const toMinuteValue = everyMinutes >= 1440 ? (fromMinute + 60) % 1440 : toMinute(to);
+    if (fromMinute === toMinuteValue) throw new Error('Choose different start and end times.');
+    const { settings: next, nextAt } = await enableReminders({ everyMinutes, fromMinute, toMinute: toMinuteValue });
+    onChange(next);
+    setMessage(`Reminders are on. Next one: ${dayLabel(new Date(nextAt))}, ${timeLabel(new Date(nextAt))}.${next.mode === 'local' ? ' They only arrive while this app is open, because this browser or server does not support push.' : ' They arrive even when the app is closed.'}`);
+  });
+
+  return (
+    <Sheet title="Check-in reminders" icon="notifications" onClose={onClose}>
+      <p className="sheet-copy">Get a gentle notification on this device to log how you feel. Regular check-ins make your insights more useful.</p>
+      {homeScreen && (
+        <p className="reminder-note"><Icon>ios_share</Icon><span>On iPhone or iPad, first tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>. Open {BRAND.org} from your Home Screen and turn reminders on there.</span></p>
+      )}
+      {!supported && !homeScreen && <p className="reminder-note"><Icon>block</Icon><span>This browser doesn't support notifications.</span></p>}
+
+      <div className="reminder-form">
+        <label>
+          How often
+          <select value={everyMinutes} onChange={(event) => setEveryMinutes(Number(event.target.value))}>
+            {REMINDER_INTERVALS.map((option) => <option key={option.minutes} value={option.minutes}>{option.label}</option>)}
+          </select>
+        </label>
+        <label>
+          {everyMinutes >= 1440 ? 'At' : 'From'}
+          <input type="time" value={from} onChange={(event) => setFrom(event.target.value)} required />
+        </label>
+        {everyMinutes < 1440 && (
+          <label>
+            Until
+            <input type="time" value={to} onChange={(event) => setTo(event.target.value)} required />
+          </label>
+        )}
+      </div>
+      {everyMinutes < 1440 && <p className="mood-hint">No reminders outside these hours.</p>}
+
+      {message && <p className="reminder-ok" role="status"><Icon>check_circle</Icon>{message}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+
+      <div className="sheet-actions">
+        {settings.enabled && (
+          <>
+            <button type="button" className="sheet-secondary" disabled={busy} onClick={() => run(async () => { onChange(await disableReminders(settings)); setMessage('Reminders are off.'); })}>
+              Turn off
+            </button>
+            <button type="button" className="sheet-secondary" disabled={busy} onClick={() => run(async () => { await testReminder(settings); setMessage('Test notification sent.'); })}>
+              Send a test
+            </button>
+          </>
+        )}
+        <button type="button" className="call-button" disabled={busy || !supported} onClick={turnOn}>
+          <Icon>notifications_active</Icon> {settings.enabled ? 'Save' : 'Turn on reminders'}
+        </button>
+      </div>
+      <p className="mood-small"><Icon>lock</Icon> Only this device's notification address and your schedule are stored for reminders. No mood data.</p>
+    </Sheet>
+  );
+}

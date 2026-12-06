@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { COUNSELLORS, matchCounsellors, nextOpening, weeklyHours } from '../shared/counsellors.js';
-import { buildSessionEmail, parseTranscript } from './mail.js';
+import { buildSessionEmail, emailProvider, parseTranscript } from './mail.js';
 import { parseRating } from './ratings.js';
 import { claimSessionEmail, newSessionTicket, ratingToken, readRatingToken, readSessionTicket } from './tickets.js';
 
@@ -78,6 +78,22 @@ test('session email escapes transcript text and includes rating links', () => {
   for (const score of [1, 2, 3, 4, 5]) assert.match(email.html, new RegExp(`s=${score}`));
   assert.match(email.html, /0800 678 678/);
   assert.match(email.text, /5 minutes/);
+});
+
+test('Mailtrap is preferred over SMTP, and neither means the dev outbox', () => {
+  const saved = { token: process.env.MAILTRAP_API_TOKEN, host: process.env.SMTP_HOST };
+  try {
+    process.env.MAILTRAP_API_TOKEN = 'token';
+    process.env.SMTP_HOST = 'smtp.example.test';
+    assert.equal(emailProvider(), 'mailtrap');
+    delete process.env.MAILTRAP_API_TOKEN;
+    assert.equal(emailProvider(), 'smtp');
+    delete process.env.SMTP_HOST;
+    assert.equal(emailProvider(), 'none');
+  } finally {
+    if (saved.token === undefined) delete process.env.MAILTRAP_API_TOKEN; else process.env.MAILTRAP_API_TOKEN = saved.token;
+    if (saved.host === undefined) delete process.env.SMTP_HOST; else process.env.SMTP_HOST = saved.host;
+  }
 });
 
 test('transcripts and ratings are validated', () => {

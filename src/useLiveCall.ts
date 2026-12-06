@@ -178,7 +178,8 @@ export function useLiveCall({ captureFrame }: Options) {
     finish();
   }, [finish]);
 
-  const startCall = useCallback(async () => {
+  /** `checkIn` is an optional one-line mood check-in to mention in the greeting (see mood.ts). */
+  const startCall = useCallback(async (checkIn?: string) => {
     if (status !== 'idle') return;
     setError('');
     setNotice('');
@@ -242,7 +243,11 @@ export function useLiveCall({ captureFrame }: Options) {
       startedAtRef.current = now;
       setStartedAt(now);
       setStatus('live');
-      session.sendRealtimeInput({ text: '(The caller has just connected. Please greet them now.)' });
+      session.sendRealtimeInput({
+        text: checkIn
+          ? `(The caller has just connected. Just before this they logged a mood check-in in the app. ${checkIn}. Please greet them now, and gently mention their check-in.)`
+          : '(The caller has just connected. Please greet them now.)',
+      });
     } catch (startError) {
       if (endingRef.current) return;
       endingRef.current = true;

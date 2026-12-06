@@ -1,21 +1,57 @@
 /**
  * End-of-session email: building the branded HTML/text message and sending it.
  *
- * Sends through SMTP (nodemailer) when SMTP_HOST is set. In development without
- * SMTP, the email is written to data/outbox/ so the flow can be tested. In
- * production without SMTP, sending fails with a clear error.
+ * Delivery, in order of preference:
+ *   1. Mailtrap Email API (official `mailtrap` SDK) when MAILTRAP_API_TOKEN is set.
+ *   2. SMTP (nodemailer) when SMTP_HOST is set.
+ *   3. Development only: the email is written to data/outbox/ so the flow can be
+ *      tested without a mail provider. In production this fails with a clear error.
  */
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import type { MailtrapClient } from 'mailtrap';
 import type { Transporter } from 'nodemailer';
 import { APP_DOWNLOAD_URL, BRAND, COMPANION_NAME, CRISIS_LINES, FIND_A_HELPLINE, counsellorProfileUrl } from '../shared/brand.js';
 import { concernLabel, formatLabel, nextOpening, type Counsellor } from '../shared/counsellors.js';
 
 export type TranscriptLine = { role: 'user' | 'assistant'; text: string };
+export type EmailProvider = 'mailtrap' | 'smtp' | 'none';
 
-export const isEmailConfigured = () => Boolean(process.env.SMTP_HOST);
-/** Without SMTP, development builds write emails to this folder instead of sending them. */
+/** Which provider sendEmail will use, based on the environment. Mailtrap wins if both are set. */
+export function emailProvider(): EmailProvider {
+  if (process.env.MAILTRAP_API_TOKEN) return 'mailtrap';
+  if (process.env.SMTP_HOST) return 'smtp';
+  return 'none';
+}
+
+export const isEmailConfigured = () => emailProvider() !== 'none';
+/** Without a provider, development builds write emails to this folder instead of sending them. */
 export const OUTBOX_DIR = resolve(process.cwd(), 'data/outbox');
+
+/* ---------------------------- Mailtrap ---------------------------- */
+
+/**
+ * Sender for Mailtrap. Must be an address on a domain verified in Mailtrap
+ * (Sending Domains). Mailtrap's shared demo sender, hello@demomailtrap.co, only
+ * delivers to your own Mailtrap account's email address, so use it for testing only.
+ */
+const MAILTRAP_SENDER = {
+  email: process.env.MAILTRAP_SENDER_EMAIL || 'hello@demomailtrap.co',
+  name: process.env.MAILTRAP_SENDER_NAME || BRAND.product,
+};
+/** Groups these emails in Mailtrap's logs and stats. */
+const MAILTRAP_CATEGORY = process.env.MAILTRAP_CATEGORY || 'Session summary';
+
+let mailtrap: MailtrapClient | null = null;
+
+async function getMailtrap(): Promise<MailtrapClient> {
+  if (mailtrap) return mailtrap;
+  const { MailtrapClient } = await import('mailtrap');
+  mailtrap = new MailtrapClient({ token: process.env.MAILTRAP_API_TOKEN! });
+  return mailtrap;
+}
+
+/* ------------------------------ SMTP ------------------------------ */
 
 let transport: Transporter | null = null;
 
@@ -31,17 +67,39 @@ async function getTransport(): Promise<Transporter> {
   return transport;
 }
 
+/** Sends one email with whichever provider is configured. Returns 'outbox' when saved locally in development. */
 export async function sendEmail(message: { to: string; subject: string; html: string; text: string }): Promise<'sent' | 'outbox'> {
-  if (isEmailConfigured()) {
+  const provider = emailProvider();
+
+  if (provider === 'mailtrap') {
+    const client = await getMailtrap();
+    try {
+      await client.send({
+        from: MAILTRAP_SENDER,
+        to: [{ email: message.to }],
+        subject: message.subject,
+        html: message.html,
+        text: message.text,
+        category: MAILTRAP_CATEGORY,
+      });
+    } catch (error) {
+      // The SDK puts Mailtrap's reasons (e.g. unverified sender domain) in the error message; log them for the operator.
+      throw new Error(`Mailtrap send failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return 'sent';
+  }
+
+  if (provider === 'smtp') {
     const from = process.env.SMTP_FROM || process.env.SMTP_USER;
     await (await getTransport()).sendMail({ from: `${BRAND.product} <${from}>`, ...message });
     return 'sent';
   }
-  if (process.env.NODE_ENV === 'production') throw new Error('SMTP is not configured.');
+
+  if (process.env.NODE_ENV === 'production') throw new Error('No email provider is configured (set MAILTRAP_API_TOKEN or SMTP_HOST).');
   await mkdir(OUTBOX_DIR, { recursive: true });
   const file = resolve(OUTBOX_DIR, `${new Date().toISOString().replace(/[:.]/g, '-')}.html`);
   await writeFile(file, message.html);
-  console.log(`[dev] SMTP not configured. Email to ${message.to} written to ${file}`);
+  console.log(`[dev] No email provider configured. Email to ${message.to} written to ${file}`);
   return 'outbox';
 }
 

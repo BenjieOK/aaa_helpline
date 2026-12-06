@@ -1,6 +1,6 @@
-/** Small shared UI pieces: icons, the AAA logo, theme toggle and the Sheet dialog. */
+/** Small shared UI pieces: icons, the AAA logo, crisis contacts, the Talk / Mood check-in tabs, theme toggle and the Sheet dialog. */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { BRAND } from '../shared/brand';
+import { BRAND, COMPANION_NAME, CRISIS_LINES, FIND_A_HELPLINE, telHref } from '../shared/brand';
 
 export function Icon({ children }: { children: string }) {
   return <span aria-hidden="true" className="icon">{children}</span>;
@@ -21,6 +21,20 @@ export function LogoLockup({ suffix = 'Helpline' }: { suffix?: string }) {
       <LogoBadge />
       <span>{BRAND.org} <span className="brand-light">{suffix}</span></span>
     </a>
+  );
+}
+
+/** Ghana crisis lines (from shared/brand.ts) plus findahelpline.com for everywhere else. */
+export function CrisisContacts() {
+  return (
+    <ul className="crisis-list">
+      <li><Icon>emergency</Icon><span><strong>In immediate danger?</strong> Call <a href="tel:112">112</a> or go to the nearest hospital now.</span></li>
+      {CRISIS_LINES.filter((line) => line.phone !== '112').map((line) => (
+        <li key={line.phone}><Icon>call</Icon><span><strong>{line.label}:</strong> <a href={telHref(line.phone)}>{line.phone}</a>{line.note ? ` · ${line.note}` : ''}</span></li>
+      ))}
+      <li><Icon>public</Icon><span><strong>Outside Ghana:</strong> find a free, confidential line near you at <a href={FIND_A_HELPLINE} target="_blank" rel="noreferrer">findahelpline.com</a>.</span></li>
+      <li><Icon>group</Icon><span>If you can, move near someone you trust and tell them plainly that you need help.</span></li>
+    </ul>
   );
 }
 
@@ -81,3 +95,32 @@ export function Sheet({ title, icon, onClose, children, tone, wide }: {
   );
 }
 
+
+export type AppTab = 'talk' | 'mood';
+
+/** The two home tabs: the mood check-in first, then talking to Ayuda. A dot shows while a session is live. */
+export function AppTabs({ tab, onChange, live }: { tab: AppTab; onChange: (tab: AppTab) => void; live?: boolean }) {
+  const tabs: { id: AppTab; label: string; short: string; icon: string }[] = [
+    { id: 'mood', label: 'Mood check-in', short: 'Check-in', icon: 'sentiment_calm' },
+    { id: 'talk', label: `Talk to ${COMPANION_NAME}`, short: 'Talk', icon: 'graphic_eq' },
+  ];
+  return (
+    <nav className="app-tabs" role="tablist" aria-label="Choose a space">
+      {tabs.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          role="tab"
+          aria-selected={tab === item.id}
+          className={tab === item.id ? 'is-on' : ''}
+          onClick={() => onChange(item.id)}
+        >
+          <Icon>{item.icon}</Icon>
+          <span className="tab-long">{item.label}</span>
+          <span className="tab-short" aria-hidden="true">{item.short}</span>
+          {item.id === 'talk' && live && <span className="tab-live" aria-label="(session live)" />}
+        </button>
+      ))}
+    </nav>
+  );
+}

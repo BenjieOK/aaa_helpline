@@ -5,10 +5,12 @@
  * noise: a slow "breath" at rest, plus ripples that grow with the current
  * loudness (the person's mic, or Ayuda's voice while she speaks). Colour and
  * opacity ease between modes: idle, connecting, listening, speaking.
+ * The mood check-in passes a `tint` instead: its colours replace the mode's,
+ * and its energy slows and shrinks the sphere toward the sad end of the scale.
  * Falls back to a CSS orb if WebGL is unavailable, and calms down for
  * prefers-reduced-motion.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import * as THREE from 'three';
 
 export type OrbMode = 'idle' | 'connecting' | 'listening' | 'speaking';
@@ -18,6 +20,10 @@ type Props = {
   dark: boolean;
   /** Called every frame; returns current loudness 0–1 (mic or voice). */
   getLevel: () => number;
+  /** Mood colours: overrides the mode palette. Energy ~0.25 (very low) to ~1.3 (lively). */
+  tint?: { a: string; b: string; energy: number };
+  /** Extra class for sizing, e.g. a smaller sphere. */
+  className?: string;
 };
 
 const POINTS = 9000;
@@ -53,6 +59,7 @@ uniform float uTime;
 uniform float uVolume;
 uniform float uCalm;
 uniform float uSize;
+uniform float uEnergy;
 attribute float aSeed;
 varying float vAlpha;
 varying float vMix;
@@ -61,7 +68,7 @@ void main() {
   vec3 n = normalize(position);
   // A slow, steady "breath": about one cycle every seven seconds.
   float breathe = sin(uTime * 0.9) * 0.035 * uCalm;
-  float drift = snoise(n * 1.4 + uTime * 0.18) * 0.09;
+  float drift = snoise(n * 1.4 + uTime * 0.18) * 0.09 * (0.45 + 0.55 * uEnergy);
   // Voice makes the surface ripple, more strongly the louder it is.
   float ripple = snoise(n * 2.6 - uTime * 1.6) * uVolume * 0.55;
   vec3 p = n * (1.0 + breathe + drift + ripple);
@@ -118,17 +125,19 @@ function fibonacciSphere(count: number): { positions: Float32Array; seeds: Float
 }
 
 /** Renders the sphere into a canvas and animates it every frame until unmounted. */
-export function Orb({ mode, dark, getLevel }: Props) {
+export function Orb({ mode, dark, getLevel, tint, className = '' }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const glowRef = useRef<HTMLDivElement>(null);
   const modeRef = useRef(mode);
   const darkRef = useRef(dark);
   const levelRef = useRef(getLevel);
+  const tintRef = useRef(tint);
   const [webglFailed, setWebglFailed] = useState(false);
 
   modeRef.current = mode;
   darkRef.current = dark;
   levelRef.current = getLevel;
+  tintRef.current = tint;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -161,6 +170,7 @@ export function Orb({ mode, dark, getLevel }: Props) {
       uVolume: { value: 0 },
       uCalm: { value: 1 },
       uSize: { value: 22 * renderer.getPixelRatio() },
+      uEnergy: { value: tintRef.current?.energy ?? 1 },
       uColorA: { value: new THREE.Color(start[0]) },
       uColorB: { value: new THREE.Color(start[1]) },
       uOpacity: { value: start[2] },
@@ -195,24 +205,41 @@ export function Orb({ mode, dark, getLevel }: Props) {
 
     const tick = () => {
       frame = requestAnimationFrame(tick);
+      // Hidden (e.g. the other home tab is open): skip drawing until it is shown again.
+      if (!host.clientWidth) return;
       const delta = Math.min(clock.getDelta(), 0.05);
       const calm = reducedMotion.matches ? 0.35 : 1;
       const theme = darkRef.current ? 'dark' : 'light';
-      const [a, b, opacity] = PALETTE[theme][modeRef.current];
+      const mood = tintRef.current;
+      const [a, b, opacity] = mood
+        ? [mood.a, mood.b, 0.62 + 0.38 * Math.min(1, mood.energy)]
+        : PALETTE[theme][modeRef.current];
+      const energy = mood?.energy ?? 1;
 
       // Rise quickly with the voice, settle slowly: feels responsive but soft.
       const target = Math.min(1, levelRef.current()) * calm;
       volume += (target - volume) * (target > volume ? 0.25 : 0.06);
 
-      uniforms.uTime.value += delta * calm;
+      uniforms.uEnergy.value += (energy - uniforms.uEnergy.value) * 0.05;
+      const liveliness = uniforms.uEnergy.value;
+      uniforms.uTime.value += delta * calm * (mood ? 0.35 + 0.65 * liveliness : 1);
       uniforms.uVolume.value = volume;
       uniforms.uCalm.value = calm;
-      uniforms.uColorA.value.lerp(targetA.set(a), 0.04);
-      uniforms.uColorB.value.lerp(targetB.set(b), 0.04);
+      // Light theme draws with normal blending, so mood colours are deepened a little to stay visible.
+      targetA.set(a);
+      targetB.set(b);
+      if (mood && theme === 'light') {
+        targetA.multiplyScalar(0.82);
+        targetB.multiplyScalar(0.82);
+      }
+      uniforms.uColorA.value.lerp(targetA, mood ? 0.08 : 0.04);
+      uniforms.uColorB.value.lerp(targetB, mood ? 0.08 : 0.04);
       uniforms.uOpacity.value += (opacity - uniforms.uOpacity.value) * 0.05;
       material.blending = theme === 'dark' ? THREE.AdditiveBlending : THREE.NormalBlending;
 
-      points.rotation.y += delta * (0.06 + volume * 0.25) * calm;
+      points.rotation.y += delta * (0.06 + volume * 0.25) * calm * (mood ? 0.4 + 0.6 * liveliness : 1);
+      // In the mood check-in the sphere draws in a little at the sad end of the scale.
+      points.scale.setScalar(mood ? 0.86 + 0.14 * Math.min(1, liveliness) : 1);
       // A gentle float up and down.
       points.position.y = Math.sin(uniforms.uTime.value * 0.6) * 0.06;
 
@@ -227,12 +254,17 @@ export function Orb({ mode, dark, getLevel }: Props) {
       geometry.dispose();
       material.dispose();
       renderer.dispose();
+      renderer.forceContextLoss();
       renderer.domElement.remove();
     };
   }, []);
 
   return (
-    <div className={`orb orb-${mode}`} ref={glowRef}>
+    <div
+      className={`orb orb-${mode} ${tint ? 'is-tinted' : ''} ${className}`}
+      ref={glowRef}
+      style={tint ? { '--tint-a': tint.a, '--tint-b': tint.b } as CSSProperties : undefined}
+    >
       <div className="orb-glow" aria-hidden="true" />
       {webglFailed ? <div className="orb-fallback" aria-hidden="true" /> : <div className="orb-canvas" ref={hostRef} />}
     </div>

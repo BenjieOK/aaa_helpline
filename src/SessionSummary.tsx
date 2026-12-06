@@ -129,7 +129,7 @@ export function SessionSummary({ summary, expressions, onClose, onOpenCounsellor
                 <strong>{delivery === 'outbox' ? 'Email saved to the local outbox' : 'Email sent'}</strong>
                 <span>
                   {delivery === 'outbox'
-                    ? 'SMTP is not set up yet, so the email was written to data/outbox on the server.'
+                    ? 'No email provider is set up yet, so the email was written to data/outbox on the server.'
                     : `Check ${email} for your ${includeTranscript ? 'transcript and ' : ''}a quick survey to rate this session.`}
                 </span>
               </div>

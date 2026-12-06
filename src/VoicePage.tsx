@@ -9,35 +9,23 @@
  * profiles, the end-of-session summary and the text chat.
  *
  * State lives in two hooks: useLiveCall (the Gemini session) and useCamera
- * (camera + on-device expression reading).
+ * (camera + on-device expression reading). The Talk / Mood check-in tabs sit
+ * above the name pill. A check-in passed from the Mood tab is shown under the
+ * sphere and mentioned in Ayuda's greeting when the session starts.
  */
-import { useEffect, useRef, useState } from 'react';
-import { BRAND, COMPANION_NAME, CRISIS_LINES, FIND_A_HELPLINE, telHref } from '../shared/brand';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { BRAND, COMPANION_NAME } from '../shared/brand';
 import { ChatPanel } from './ChatPanel';
 import type { Counsellor } from '../shared/counsellors';
 import { CounsellorPanel, CounsellorProfile, DirectorySheet } from './Counsellors';
 import { EXPRESSIONS, type Expression } from './expression';
 import { Orb, type OrbMode } from './Orb';
 import { SessionSummary } from './SessionSummary';
-import { Icon, LogoBadge, Sheet, useTheme } from './ui';
+import { CrisisContacts, Icon, LogoBadge, Sheet } from './ui';
 import { useCamera } from './useCamera';
 import { useLiveCall } from './useLiveCall';
 
 const CONSENT_KEY = 'aaa-voice-consent';
-
-/** Ghana crisis lines (from shared/brand.ts) plus findahelpline.com for everywhere else. */
-function CrisisContacts() {
-  return (
-    <ul className="crisis-list">
-      <li><Icon>emergency</Icon><span><strong>In immediate danger?</strong> Call <a href="tel:112">112</a> or go to the nearest hospital now.</span></li>
-      {CRISIS_LINES.filter((line) => line.phone !== '112').map((line) => (
-        <li key={line.phone}><Icon>call</Icon><span><strong>{line.label}:</strong> <a href={telHref(line.phone)}>{line.phone}</a>{line.note ? ` · ${line.note}` : ''}</span></li>
-      ))}
-      <li><Icon>public</Icon><span><strong>Outside Ghana:</strong> find a free, confidential line near you at <a href={FIND_A_HELPLINE} target="_blank" rel="noreferrer">findahelpline.com</a>.</span></li>
-      <li><Icon>group</Icon><span>If you can, move near someone you trust and tell them plainly that you need help.</span></li>
-    </ul>
-  );
-}
 
 /** Live mm:ss timer for the session indicator. */
 function Duration({ since }: { since: number }) {
@@ -72,11 +60,26 @@ function CameraTile({ camera, live }: { camera: ReturnType<typeof useCamera>; li
   );
 }
 
-/** The session screen. See the file header for the layout. */
-export function VoicePage() {
+/** A check-in the person chose to talk about: a description for Ayuda and a label to show. */
+export type PendingCheckIn = { context: string; label: string };
+
+/**
+ * The session screen. See the file header for the layout. It stays mounted
+ * (just hidden) while the Mood check-in tab is open, so a live session keeps going.
+ */
+export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearCheckIn, onLiveChange }: {
+  hidden: boolean;
+  tabs: ReactNode;
+  dark: boolean;
+  onToggleTheme: () => void;
+  /** Set when the person pressed "Talk to Ayuda about this" on a check-in. */
+  checkIn: PendingCheckIn | null;
+  onClearCheckIn: () => void;
+  onLiveChange: (live: boolean) => void;
+}) {
   const camera = useCamera();
   const call = useLiveCall({ captureFrame: camera.captureFrame });
-  const [dark, toggleTheme] = useTheme();
+  const toggleTheme = onToggleTheme;
   const [sheet, setSheet] = useState<'consent' | 'info' | null>(null);
   const [typing, setTyping] = useState(false);
   const [showCaptions, setShowCaptions] = useState(true);
@@ -87,6 +90,7 @@ export function VoicePage() {
   const cameraUsedRef = useRef(false);
 
   const live = call.status === 'live';
+  useEffect(() => { onLiveChange(live); }, [live, onLiveChange]);
   const mode: OrbMode = call.status === 'connecting' ? 'connecting'
     : !live ? 'idle'
       : call.speaking ? 'speaking' : 'listening';
@@ -113,31 +117,40 @@ export function VoicePage() {
   const requestCall = () => {
     let agreed = false;
     try { agreed = sessionStorage.getItem(CONSENT_KEY) === 'yes'; } catch { /* private mode */ }
-    if (agreed) void call.startCall();
+    if (agreed) start();
     else setSheet('consent');
+  };
+
+  // Starts the session, passing along a check-in the person chose to talk about.
+  const start = () => {
+    void call.startCall(checkIn?.context);
+    if (checkIn) onClearCheckIn();
   };
 
   const acceptConsent = () => {
     try { sessionStorage.setItem(CONSENT_KEY, 'yes'); } catch { /* private mode */ }
     setSheet(null);
-    void call.startCall();
+    start();
   };
 
   const lastTwo = call.captions.slice(-2);
   const message = call.error || call.notice || camera.error;
 
   return (
-    <div className="voice-page">
+    <div className="voice-page" hidden={hidden}>
       <div className="voice-backdrop" aria-hidden="true" />
 
       <header className="voice-top">
         <a className="badge-link" href="/" aria-label={`${BRAND.product}, home`}><LogoBadge size={48} /></a>
-        <div className="persona-pill">
-          <span className={`persona-avatar ${live ? 'is-live' : ''}`} aria-hidden="true" />
-          <span className="persona-copy">
-            <strong>{COMPANION_NAME}</strong>
-            <span>from {BRAND.product}</span>
-          </span>
+        <div className="voice-top-center">
+          {tabs}
+          <div className="persona-pill">
+            <span className={`persona-avatar ${live ? 'is-live' : ''}`} aria-hidden="true" />
+            <span className="persona-copy">
+              <strong>{COMPANION_NAME}</strong>
+              <span>from {BRAND.product}</span>
+            </span>
+          </div>
         </div>
         <div className="voice-top-actions">
           <button type="button" className="glass-button" onClick={toggleTheme} aria-label={`Use ${dark ? 'light' : 'dark'} theme`}>
@@ -176,7 +189,14 @@ export function VoicePage() {
         </div>
 
         <div className="captions" aria-live="off">
-          {!live && call.status === 'idle' && !message && (
+          {!live && call.status === 'idle' && checkIn && (
+            <p className="caption-checkin">
+              <Icon>sentiment_calm</Icon>
+              <span>{COMPANION_NAME} will know you're feeling <strong>{checkIn.label.toLowerCase()}</strong> from your check-in. Press <strong>Start session</strong> when you're ready.</span>
+              <button type="button" onClick={onClearCheckIn} aria-label="Don't share my check-in"><Icon>close</Icon></button>
+            </p>
+          )}
+          {!live && call.status === 'idle' && !message && !checkIn && (
             <p className="caption-hint">A quiet space to talk things through. Press <strong>Start session</strong> and speak naturally. Turn on video if you'd like {COMPANION_NAME} to see how you're feeling.</p>
           )}
           {live && showCaptions && lastTwo.map((caption) => (

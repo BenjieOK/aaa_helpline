@@ -2,12 +2,15 @@
  * Top-level routes (no router library, just the path):
  *   /admin  Care Console: service status, session ratings, launch checklist
  *   /rate   rating page opened from the session email
- *   /       the voice/video session with Ayuda (VoicePage)
+ *   /mood   the mood check-in (MoodPage), the first home tab
+ *   /       the voice/video session with Ayuda (VoicePage), the second tab
  */
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { BRAND, COMPANION_NAME } from '../shared/brand';
+import { MoodPage } from './MoodPage';
 import { RatePage } from './RatePage';
-import { Icon, LogoLockup, ThemeToggle } from './ui';
-import { VoicePage } from './VoicePage';
+import { AppTabs, Icon, LogoLockup, ThemeToggle, useTheme, type AppTab } from './ui';
+import { VoicePage, type PendingCheckIn } from './VoicePage';
 
 type AdminStatus = {
   voiceConfigured: boolean;
@@ -17,6 +20,7 @@ type AdminStatus = {
   model: string;
   textModel: string;
   emailConfigured: boolean;
+  emailProvider: 'mailtrap' | 'smtp' | 'none';
   ratings: {
     count: number;
     average: number | null;
@@ -140,7 +144,7 @@ function AdminPage() {
               <>
                 <div className="status-grid">
                   <StatusCard title="Voice calls (Gemini Live)" detail={status.voiceConfigured ? 'API key is set' : 'API key not set'} ok={status.voiceConfigured} icon="graphic_eq" />
-                  <StatusCard title="Session emails" detail={status.emailConfigured ? 'SMTP is set up' : 'SMTP not set · dev outbox only'} ok={status.emailConfigured} icon="mail" />
+                  <StatusCard title="Session emails" detail={status.emailProvider === 'mailtrap' ? 'Sending with Mailtrap' : status.emailProvider === 'smtp' ? 'Sending with SMTP' : 'No provider · dev outbox only'} ok={status.emailConfigured} icon="mail" />
                   <StatusCard title="Admin sign-in" detail={status.adminConfigured && status.sessionSecretConfigured ? 'Protected and configured' : 'Configuration incomplete'} ok={status.adminConfigured && status.sessionSecretConfigured} icon="admin_panel_settings" />
                   <StatusCard title="Conversation storage" detail="Not retained after the request" ok icon="privacy_tip" />
                 </div>
@@ -188,7 +192,7 @@ function AdminPage() {
                 <section className="admin-panel checklist-panel">
                   <div className="panel-heading"><span className="panel-icon"><Icon>checklist</Icon></span><div><h2>Before going live</h2><p>A few important steps for the service owner</p></div></div>
                   <ul className="checklist">
-                    <li><Icon>check_circle</Icon><span><strong>Keep keys private.</strong> Store Gemini, SMTP and admin secrets in your hosting provider’s secret manager, never in browser code.</span></li>
+                    <li><Icon>check_circle</Icon><span><strong>Keep keys private.</strong> Store Gemini, Mailtrap/SMTP and admin secrets in your hosting provider’s secret manager, never in browser code.</span></li>
                     <li><Icon>check_circle</Icon><span><strong>Review privacy terms.</strong> Confirm Google’s and NVIDIA’s current data handling terms and publish a privacy notice before real users share sensitive information.</span></li>
                     <li><Icon>check_circle</Icon><span><strong>Set local support details.</strong> Review the crisis and emergency links for the countries where you will offer the service.</span></li>
                     <li><Icon>check_circle</Icon><span><strong>Replace the demo directory.</strong> The counsellors in shared/counsellors.ts are sample profiles. Load verified professionals before launch.</span></li>
@@ -218,10 +222,64 @@ function StatusCard({ title, detail, ok, icon }: { title: string; detail: string
   );
 }
 
+const tabFromPath = (): AppTab => (window.location.pathname.startsWith('/mood') ? 'mood' : 'talk');
+
+/**
+ * The two home tabs. Both pages stay mounted and are hidden when not shown,
+ * so a live session with Ayuda keeps going while someone logs a check-in,
+ * and a half-finished check-in survives a look at the session tab.
+ */
+function Home() {
+  const [tab, setTab] = useState<AppTab>(tabFromPath);
+  const [dark, toggleTheme] = useTheme();
+  const [live, setLive] = useState(false);
+  const [checkIn, setCheckIn] = useState<PendingCheckIn | null>(null);
+
+  useEffect(() => {
+    const onPop = () => setTab(tabFromPath());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  useEffect(() => {
+    document.title = tab === 'mood' ? `Mood check-in · ${BRAND.product}` : `${COMPANION_NAME} · ${BRAND.product}`;
+  }, [tab]);
+
+  const go = useCallback((next: AppTab) => {
+    if (next === tabFromPath()) return setTab(next);
+    window.history.pushState(null, '', next === 'mood' ? '/mood' : '/');
+    setTab(next);
+  }, []);
+
+  const tabs = (current: AppTab) => <AppTabs tab={current} onChange={go} live={live} />;
+
+  return (
+    <>
+      <VoicePage
+        hidden={tab !== 'talk'}
+        tabs={tabs('talk')}
+        dark={dark}
+        onToggleTheme={toggleTheme}
+        checkIn={checkIn}
+        onClearCheckIn={() => setCheckIn(null)}
+        onLiveChange={setLive}
+      />
+      <div hidden={tab !== 'mood'}>
+        <MoodPage
+          tabs={tabs('mood')}
+          dark={dark}
+          onToggleTheme={toggleTheme}
+          onTalk={(context, label) => { setCheckIn({ context, label }); go('talk'); }}
+        />
+      </div>
+    </>
+  );
+}
+
 /** Picks the page from the URL path. */
 export default function App() {
   const path = window.location.pathname;
   if (path.startsWith('/admin')) return <AdminPage />;
   if (path.startsWith('/rate')) return <RatePage />;
-  return <VoicePage />;
+  return <Home />;
 }

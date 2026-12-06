@@ -6,6 +6,10 @@
  *   POST /api/session/email   end-of-session email: rating survey, suggested counsellors, optional transcript
  *   POST /api/ratings         saves a 1–5 rating from the survey link
  *   POST /api/chat            "Type instead" text chat (NVIDIA NIM if configured, otherwise Gemini)
+ *   POST /api/mood/insights   AI summary of the person's mood check-ins for a period (not stored)
+ *   GET  /api/reminders/config · POST /api/reminders · POST /api/reminders/remove · POST /api/reminders/test
+ *                             check-in reminders by Web Push (see reminders.ts)
+ *   POST /api/reminders/run   sends due reminders; for an external scheduler (Bearer CRON_SECRET)
  *   POST /api/admin/login · GET /api/admin/status · POST /api/admin/logout   Care Console
  *   GET  /api/health          readiness check (never returns secrets)
  *
@@ -30,10 +34,15 @@ import {
 import { BRAND, COMPANION_NAME } from '../shared/brand.js';
 import { counsellorsById } from '../shared/counsellors.js';
 import { createLiveToken, LIVE_MODEL, LIVE_VOICE } from './live.js';
-import { buildSessionEmail, isEmailConfigured, parseTranscript, sendEmail } from './mail.js';
+import { buildSessionEmail, emailProvider, isEmailConfigured, parseTranscript, sendEmail } from './mail.js';
 import { parseRating, ratingSummary, saveRating } from './ratings.js';
 import { claimSessionEmail, newSessionTicket, ratingToken, readRatingToken, readSessionTicket } from './tickets.js';
 import { CRISIS_RESPONSE, isCrisisMessage, parseChatMessages } from './safety.js';
+import { generateInsight, parseInsightRequest } from './insights.js';
+import {
+  initReminders, parseSubscription, reminderCount, remindersEnabled, remindersPublicKey,
+  removeReminder, runDueReminders, saveReminder, sendTestReminder, startReminderLoop,
+} from './reminders.js';
 
 /** Instructions for the "Type instead" text chat (the voice prompt lives in live.ts). */
 const TEXT_SYSTEM_PROMPT = [
@@ -89,6 +98,22 @@ const ratingLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Too many ratings sent. Please try again later.' },
+});
+
+const insightLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 8,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'You have asked for several summaries quickly. Please try again in a few minutes.' },
+});
+
+const reminderLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many reminder changes. Please try again in a few minutes.' },
 });
 
 const EMAIL_PATTERN = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[a-z]{2,}$/i;
@@ -176,7 +201,7 @@ app.post('/api/session/email', emailLimiter, async (request, response) => {
   }
   const durationSec = typeof body.durationSec === 'number' && body.durationSec >= 0 ? Math.min(body.durationSec, 4 * 3600) : 0;
   const startedAt = typeof body.startedAt === 'number' && Number.isFinite(body.startedAt) ? new Date(body.startedAt) : new Date();
-  if (!process.env.SMTP_HOST && isProduction) {
+  if (!isEmailConfigured() && isProduction) {
     response.status(503).json({ error: 'Email is not set up on this service yet.' });
     return;
   }
@@ -281,6 +306,84 @@ app.post('/api/chat', chatLimiter, async (request, response) => {
   }
 });
 
+/**
+ * AI summary of mood check-ins. The browser sends check-ins without notes;
+ * nothing is stored. The recommendation can't be less cautious than the
+ * rule-based one (see insights.ts).
+ */
+app.post('/api/mood/insights', insightLimiter, async (request, response) => {
+  const parsed = parseInsightRequest(request.body);
+  if (!parsed) {
+    response.status(400).json({ error: 'Please send between 1 and 150 check-ins.' });
+    return;
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    response.status(503).json({ error: 'AI summaries are not set up yet. Your patterns below still work.' });
+    return;
+  }
+  try {
+    const { insight } = await generateInsight(parsed, process.env.GEMINI_API_KEY, GEMINI_TEXT_MODEL);
+    response.setHeader('Cache-Control', 'no-store');
+    response.json(insight);
+  } catch (error) {
+    console.error(`Mood insight failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    response.status(502).json({ error: 'The summary could not be written right now. Please try again in a moment.' });
+  }
+});
+
+/* Check-in reminders by Web Push. Only the push address and schedule are stored, no mood data. */
+app.get('/api/reminders/config', (_request, response) => {
+  response.json({ enabled: remindersEnabled(), publicKey: remindersPublicKey() });
+});
+
+app.post('/api/reminders', reminderLimiter, async (request, response) => {
+  if (!remindersEnabled()) {
+    response.status(503).json({ error: 'Reminders are not set up on this server yet.' });
+    return;
+  }
+  const subscription = parseSubscription(request.body?.subscription);
+  if (!subscription) {
+    response.status(400).json({ error: "This browser's notification address wasn't accepted." });
+    return;
+  }
+  try {
+    const nextAt = await saveReminder(subscription, request.body?.schedule);
+    if (nextAt === null) {
+      response.status(400).json({ error: 'Please choose a valid reminder schedule.' });
+      return;
+    }
+    response.json({ nextAt });
+  } catch {
+    response.status(503).json({ error: 'Reminders could not be saved right now. Please try again later.' });
+  }
+});
+
+app.post('/api/reminders/remove', reminderLimiter, async (request, response) => {
+  const endpoint = request.body?.endpoint;
+  if (typeof endpoint === 'string') await removeReminder(endpoint);
+  response.json({ removed: true });
+});
+
+app.post('/api/reminders/test', reminderLimiter, async (request, response) => {
+  const endpoint = request.body?.endpoint;
+  const sent = typeof endpoint === 'string' && await sendTestReminder(endpoint);
+  if (!sent) {
+    response.status(404).json({ error: 'The test notification could not be sent. Try turning reminders off and on again.' });
+    return;
+  }
+  response.json({ sent: true });
+});
+
+/** For an external scheduler (e.g. Cloud Scheduler every 5 minutes) when the server can scale to zero. */
+app.post('/api/reminders/run', async (request, response) => {
+  const secret = process.env.CRON_SECRET;
+  if (!secret || secret.length < 16 || request.headers.authorization !== `Bearer ${secret}`) {
+    response.status(401).json({ error: 'Not allowed.' });
+    return;
+  }
+  response.json({ sent: await runDueReminders() });
+});
+
 /* Care Console sign-in, status and sign-out. */
 app.post('/api/admin/login', loginLimiter, (request, response) => {
   if (!isAdminConfigured()) {
@@ -303,6 +406,9 @@ app.get('/api/admin/status', requireAdmin, async (_request, response) => {
     voiceModel: LIVE_MODEL,
     textModel: process.env.NIM_API_KEY ? MODEL : GEMINI_TEXT_MODEL,
     emailConfigured: isEmailConfigured(),
+    emailProvider: emailProvider(),
+    remindersEnabled: remindersEnabled(),
+    reminderCount: reminderCount(),
     ratings: await ratingSummary(),
     voiceName: LIVE_VOICE,
     nvidiaConfigured: Boolean(process.env.NIM_API_KEY),
@@ -322,7 +428,7 @@ app.use('/api', (_request, response) => {
   response.status(404).json({ error: 'API route not found.' });
 });
 
-/* Serve the built React app; any non-API path returns index.html (client-side routes /, /rate, /admin). */
+/* Serve the built React app; any non-API path returns index.html (client-side routes /, /mood, /rate, /admin). */
 const clientDirectory = resolve(process.cwd(), 'dist/client');
 app.use(express.static(clientDirectory, { index: false }));
 app.get(/.*/, (_request, response) => {
@@ -353,3 +459,9 @@ app.use((error: unknown, _request: Request, response: Response, _next: NextFunct
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`AnyAdvice Helpline listening on port ${PORT}`);
 });
+
+// Reminders need push keys; without them the rest of the app works and reminders report "not set up".
+void initReminders(isProduction).then((enabled) => {
+  if (enabled) startReminderLoop();
+  else console.warn('Check-in reminders are off: set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY to enable them.');
+}).catch((error: unknown) => console.error('Reminders could not start:', error instanceof Error ? error.message : error));

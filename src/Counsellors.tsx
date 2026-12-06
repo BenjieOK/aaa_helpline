@@ -215,9 +215,14 @@ export function CounsellorPanel({ counsellors, onClose, onOpen, onBrowse }: {
 type SortKey = 'recommended' | 'rating' | 'price' | 'soonest';
 
 /** The whole directory with filters by kind, concern, format, language and sort. */
-export function DirectorySheet({ onClose, onOpen }: { onClose: () => void; onOpen: (c: Counsellor) => void }) {
+export function DirectorySheet({ onClose, onOpen, initialConcern = '' }: {
+  onClose: () => void;
+  onOpen: (c: Counsellor) => void;
+  /** Pre-selects the topic filter, e.g. from a mood check-in. */
+  initialConcern?: string;
+}) {
   const [kind, setKind] = useState<ProfessionalKind | 'all'>('all');
-  const [concern, setConcern] = useState('');
+  const [concern, setConcern] = useState(initialConcern);
   const [format, setFormat] = useState('');
   const [language, setLanguage] = useState('');
   const [sort, setSort] = useState<SortKey>('recommended');
