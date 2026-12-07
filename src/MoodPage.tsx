@@ -275,7 +275,7 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
       <div className="mood-backdrop" aria-hidden="true" />
 
       <header className="mood-top">
-        <a className="badge-link" href="/mood" aria-label={`${BRAND.product}, home`}><LogoBadge size={48} /></a>
+        <a className="badge-link" href="/" aria-label={`${BRAND.product}, home`}><LogoBadge size={48} /></a>
         {tabs}
         <div className="mood-top-actions">
           {cloud.available && (

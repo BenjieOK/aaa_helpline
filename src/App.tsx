@@ -2,8 +2,9 @@
  * Top-level routes (no router library, just the path):
  *   /admin  Care Console: service status, session ratings, launch checklist
  *   /rate   rating page opened from the session email
- *   /mood   the mood check-in (MoodPage), the first home tab
- *   /       the voice/video session with Ayuda (VoicePage), the second tab
+ *   /       the mood check-in (MoodPage), the first home tab and the default page
+ *           (/mood also opens it, for older links and reminder notifications)
+ *   /talk   the voice/video session with Ayuda (VoicePage), the second tab
  */
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { BRAND, COMPANION_NAME } from '../shared/brand';
@@ -249,7 +250,7 @@ function StatusCard({ title, detail, ok, icon }: { title: string; detail: string
   );
 }
 
-const tabFromPath = (): AppTab => (window.location.pathname.startsWith('/mood') ? 'mood' : 'talk');
+const tabFromPath = (): AppTab => (window.location.pathname.startsWith('/talk') ? 'talk' : 'mood');
 
 /**
  * The two home tabs. Both pages stay mounted and are hidden when not shown,
@@ -274,7 +275,7 @@ function Home() {
 
   const go = useCallback((next: AppTab) => {
     if (next === tabFromPath()) return setTab(next);
-    window.history.pushState(null, '', next === 'mood' ? '/mood' : '/');
+    window.history.pushState(null, '', next === 'talk' ? '/talk' : '/');
     setTab(next);
   }, []);
 

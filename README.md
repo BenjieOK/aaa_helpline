@@ -10,8 +10,8 @@ Ayuda is an AI companion, **not** a therapist, doctor or emergency service. This
 
 | Path | What it is |
 | --- | --- |
-| `/mood` | The **Mood check-in** tab (first tab) |
-| `/` | The session screen with Ayuda (the **Talk to Ayuda** tab) |
+| `/` | The **Mood check-in** tab: the first tab and the page the app opens on (`/mood` works too) |
+| `/talk` | The session screen with Ayuda (the **Talk to Ayuda** tab) |
 | `/rate` | Rating page opened from the session email |
 | `/admin` | Care Console: configuration status, session ratings, launch checklist (password protected) |
 
@@ -102,7 +102,7 @@ public/
   manifest.webmanifest  Install as an app (needed for notifications on iPhone)
   *.png                 App and notification icons
 src/
-  main.tsx, App.tsx     Entry point, the Talk / Mood check-in tabs, routes (/, /mood, /rate, /admin)
+  main.tsx, App.tsx     Entry point, the Talk / Mood check-in tabs, routes (/ and /mood, /talk, /rate, /admin)
   VoicePage.tsx         The session screen and its overlays
   MoodPage.tsx          Mood check-in: scale, face reading, feelings, triggers, place, summary, history,
                         insights and reminder settings

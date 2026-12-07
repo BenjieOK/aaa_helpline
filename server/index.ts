@@ -497,7 +497,7 @@ app.use('/api', (_request, response) => {
   response.status(404).json({ error: 'API route not found.' });
 });
 
-/* Serve the built React app; any non-API path returns index.html (client-side routes /, /mood, /rate, /admin). */
+/* Serve the built React app; any non-API path returns index.html (client-side routes /, /mood, /talk, /rate, /admin). */
 const clientDirectory = resolve(process.cwd(), 'dist/client');
 app.use(express.static(clientDirectory, { index: false }));
 app.get(/.*/, (_request, response) => {

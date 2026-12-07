@@ -2,7 +2,7 @@
   "name": "AnyAdvice Helpline",
   "short_name": "AnyAdvice",
   "description": "Talk with Ayuda, an AI wellbeing companion, and check in on your mood.",
-  "start_url": "/mood",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#08060a",

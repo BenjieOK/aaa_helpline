@@ -56,7 +56,7 @@ export function RatePage() {
               <span className="rate-done"><Icon>favorite</Icon></span>
               <h1>Thank you</h1>
               <p>Your feedback helps us make {COMPANION_NAME} kinder and more useful.</p>
-              <a className="call-button" href="/"><Icon>call</Icon> Talk to {COMPANION_NAME} again</a>
+              <a className="call-button" href="/talk"><Icon>call</Icon> Talk to {COMPANION_NAME} again</a>
             </>
           ) : (
             <form onSubmit={submit}>
