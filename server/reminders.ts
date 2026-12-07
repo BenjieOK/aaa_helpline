@@ -3,8 +3,8 @@
  *
  * The browser subscribes to push (its service worker is public/sw.js) and
  * sends the subscription plus a schedule (shared/reminders.ts). This module
- * stores them in a JSON file and, once a minute, sends a notification to every
- * reminder that is due. No mood data is involved: only the push address and
+ * stores them (in Supabase when it is set up, otherwise a JSON file) and, once
+ * a minute, sends a notification to every reminder that is due. No mood data is involved: only the push address and
  * the schedule are stored.
  *
  * Keys: VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT in production
@@ -18,9 +18,11 @@
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import * as webpush from 'web-push';
 import { BRAND } from '../shared/brand.js';
 import { REMINDER_MESSAGES, nextReminderAt, parseSchedule, type ReminderSchedule } from '../shared/reminders.js';
+import { db } from './db.js';
 
 export type PushSubscriptionJSON = { endpoint: string; keys: { p256dh: string; auth: string } };
 
@@ -48,12 +50,133 @@ const PUSH_HOSTS = [
   /\.notify\.windows\.com$/,
 ];
 
-const reminders = new Map<string, Reminder>();
 let publicKey: string | null = null;
-let loaded = false;
 let timer: NodeJS.Timeout | null = null;
 
-/** Sets up push keys and loads saved reminders. Returns whether reminders can be sent. */
+// ── Storage ───────────────────────────────────────────────────────────────────
+// Supabase (the `reminders` table) when configured, so every server instance
+// shares one list; otherwise a JSON file plus memory, for development.
+
+type ReminderStore = {
+  get(endpoint: string): Promise<Reminder | null>;
+  put(reminder: Reminder): Promise<void>;
+  remove(endpoint: string): Promise<void>;
+  count(): Promise<number>;
+  /** Reminders whose time has come, oldest first. */
+  due(now: number, limit: number): Promise<Reminder[]>;
+  /**
+   * Moves a due reminder on to its next time, only if no other instance has
+   * already done so. Returns false when another instance got there first.
+   */
+  claim(reminder: Reminder, nextAt: number, sent: number): Promise<boolean>;
+};
+
+function fileStore(): ReminderStore {
+  const reminders = new Map<string, Reminder>();
+  let loading: Promise<void> | null = null;
+  const load = () => (loading ??= readFile(FILE, 'utf8')
+    .then((text) => (JSON.parse(text) as Reminder[]).forEach((r) => { if (r?.subscription?.endpoint) reminders.set(r.subscription.endpoint, r); }))
+    .catch(() => undefined));
+  const persist = async () => {
+    await mkdir(dirname(FILE), { recursive: true });
+    await writeFile(FILE, JSON.stringify([...reminders.values()]));
+  };
+  return {
+    async get(endpoint) { await load(); return reminders.get(endpoint) ?? null; },
+    async put(reminder) {
+      await load();
+      if (!reminders.has(reminder.subscription.endpoint) && reminders.size >= MAX_REMINDERS) throw new Error('Reminder capacity reached');
+      reminders.set(reminder.subscription.endpoint, reminder);
+      await persist();
+    },
+    async remove(endpoint) { await load(); if (reminders.delete(endpoint)) await persist(); },
+    async count() { await load(); return reminders.size; },
+    async due(now, limit) {
+      await load();
+      return [...reminders.values()].filter((r) => r.nextAt <= now).sort((a, b) => a.nextAt - b.nextAt).slice(0, limit);
+    },
+    async claim(reminder, nextAt, sent) {
+      const current = reminders.get(reminder.subscription.endpoint);
+      if (!current || current.nextAt !== reminder.nextAt) return false;
+      current.nextAt = nextAt;
+      current.sent = sent;
+      await persist();
+      return true;
+    },
+  };
+}
+
+type ReminderRow = {
+  endpoint: string; subscription: PushSubscriptionJSON; every_minutes: number; from_minute: number;
+  to_minute: number; tz_offset: number; next_at: string; sent: number; created_at: string;
+};
+
+function supabaseStore(supabase: SupabaseClient): ReminderStore {
+  const table = () => supabase.from('reminders');
+  // The exact next_at text read from the database, so the claim below compares like with like.
+  const rawNextAt = new WeakMap<Reminder, string>();
+  const fromRow = (row: ReminderRow): Reminder => {
+    const reminder: Reminder = {
+      subscription: row.subscription, everyMinutes: row.every_minutes, fromMinute: row.from_minute, toMinute: row.to_minute,
+      tzOffset: row.tz_offset, nextAt: Date.parse(row.next_at), sent: row.sent, createdAt: Date.parse(row.created_at),
+    };
+    rawNextAt.set(reminder, row.next_at);
+    return reminder;
+  };
+  const fail = (what: string, error: { message: string }) => new Error(`Supabase reminders ${what}: ${error.message}`);
+  return {
+    async get(endpoint) {
+      const { data, error } = await table().select('*').eq('endpoint', endpoint).maybeSingle<ReminderRow>();
+      if (error) throw fail('read', error);
+      return data ? fromRow(data) : null;
+    },
+    async put(r) {
+      const { count, error: countError } = await table().select('endpoint', { count: 'exact', head: true });
+      if (countError) throw fail('count', countError);
+      if ((count ?? 0) >= MAX_REMINDERS && !(await this.get(r.subscription.endpoint))) throw new Error('Reminder capacity reached');
+      const { error } = await table().upsert({
+        endpoint: r.subscription.endpoint, subscription: r.subscription, every_minutes: r.everyMinutes, from_minute: r.fromMinute,
+        to_minute: r.toMinute, tz_offset: r.tzOffset, next_at: new Date(r.nextAt).toISOString(), sent: r.sent,
+        created_at: new Date(r.createdAt).toISOString(),
+      }, { onConflict: 'endpoint' });
+      if (error) throw fail('save', error);
+    },
+    async remove(endpoint) {
+      const { error } = await table().delete().eq('endpoint', endpoint);
+      if (error) throw fail('delete', error);
+    },
+    async count() {
+      const { count, error } = await table().select('endpoint', { count: 'exact', head: true });
+      if (error) throw fail('count', error);
+      return count ?? 0;
+    },
+    async due(now, limit) {
+      const { data, error } = await table().select('*').lte('next_at', new Date(now).toISOString()).order('next_at').limit(limit).overrideTypes<ReminderRow[], { merge: false }>();
+      if (error) throw fail('read', error);
+      return (data ?? []).map(fromRow);
+    },
+    async claim(reminder, nextAt, sent) {
+      const { data, error } = await table()
+        .update({ next_at: new Date(nextAt).toISOString(), sent })
+        .eq('endpoint', reminder.subscription.endpoint)
+        .eq('next_at', rawNextAt.get(reminder) ?? new Date(reminder.nextAt).toISOString())
+        .select('endpoint');
+      if (error) throw fail('update', error);
+      return (data?.length ?? 0) > 0;
+    },
+  };
+}
+
+let store: ReminderStore | null = null;
+const reminderStore = (): ReminderStore => {
+  if (!store) {
+    const supabase = db();
+    store = supabase ? supabaseStore(supabase) : fileStore();
+  }
+  return store;
+};
+
+/** Sets up push keys. Returns whether reminders can be sent. */
 export async function initReminders(isProduction: boolean): Promise<boolean> {
   let keys: { publicKey: string; privateKey: string } | null = null;
   if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
@@ -71,22 +194,13 @@ export async function initReminders(isProduction: boolean): Promise<boolean> {
   const subject = process.env.VAPID_SUBJECT || process.env.PUBLIC_URL || BRAND.website;
   webpush.setVapidDetails(subject.startsWith('mailto:') || subject.startsWith('https://') ? subject : BRAND.website, keys.publicKey, keys.privateKey);
   publicKey = keys.publicKey;
-
-  const saved = await readFile(FILE, 'utf8').then((text) => JSON.parse(text) as Reminder[]).catch(() => []);
-  saved.forEach((reminder) => { if (reminder?.subscription?.endpoint) reminders.set(reminder.subscription.endpoint, reminder); });
-  loaded = true;
   return true;
 }
 
 export const remindersPublicKey = () => publicKey;
 export const remindersEnabled = () => publicKey !== null;
-export const reminderCount = () => reminders.size;
-
-async function persist(): Promise<void> {
-  if (!loaded) return;
-  await mkdir(dirname(FILE), { recursive: true });
-  await writeFile(FILE, JSON.stringify([...reminders.values()]));
-}
+/** How many devices have reminders on. Null if the store can't be read. */
+export const reminderCount = () => reminderStore().count().catch(() => null);
 
 /** Validates a push subscription from the browser, including the push-service allowlist. */
 export function parseSubscription(raw: unknown): PushSubscriptionJSON | null {
@@ -105,16 +219,14 @@ export function parseSubscription(raw: unknown): PushSubscriptionJSON | null {
 export async function saveReminder(subscription: PushSubscriptionJSON, rawSchedule: unknown, now = Date.now()): Promise<number | null> {
   const schedule = parseSchedule(rawSchedule);
   if (!schedule) return null;
-  if (!reminders.has(subscription.endpoint) && reminders.size >= MAX_REMINDERS) throw new Error('Reminder capacity reached');
-  const existing = reminders.get(subscription.endpoint);
+  const existing = await reminderStore().get(subscription.endpoint);
   const reminder: Reminder = { ...schedule, subscription, nextAt: nextReminderAt(schedule, now), createdAt: existing?.createdAt ?? now, sent: existing?.sent ?? 0 };
-  reminders.set(subscription.endpoint, reminder);
-  await persist();
+  await reminderStore().put(reminder);
   return reminder.nextAt;
 }
 
 export async function removeReminder(endpoint: string): Promise<void> {
-  if (reminders.delete(endpoint)) await persist();
+  await reminderStore().remove(endpoint);
 }
 
 /** Sends one notification. Removes the reminder if the browser has unsubscribed. */
@@ -128,7 +240,7 @@ async function push(reminder: Reminder, body: string): Promise<boolean> {
     return true;
   } catch (error) {
     const status = (error as { statusCode?: number }).statusCode;
-    if (status === 404 || status === 410) reminders.delete(reminder.subscription.endpoint);
+    if (status === 404 || status === 410) await reminderStore().remove(reminder.subscription.endpoint).catch(() => undefined);
     else console.error(`Push failed (${status ?? 'network'}).`);
     return false;
   }
@@ -136,34 +248,38 @@ async function push(reminder: Reminder, body: string): Promise<boolean> {
 
 /** Sends a test notification straight away to a saved reminder. */
 export async function sendTestReminder(endpoint: string): Promise<boolean> {
-  const reminder = reminders.get(endpoint);
-  if (!reminder) return false;
-  const ok = await push(reminder, 'Reminders are on. This is how they will look.');
-  if (!ok) await persist();
-  return ok;
+  const reminder = await reminderStore().get(endpoint);
+  return reminder ? push(reminder, 'Reminders are on. This is how they will look.') : false;
 }
+
+/** At most this many reminders are handled per run; the rest wait for the next minute. */
+const BATCH = 500;
 
 /** Sends every reminder that is due and schedules its next one. Returns how many were sent. */
 export async function runDueReminders(now = Date.now()): Promise<number> {
-  const due = [...reminders.values()].filter((reminder) => reminder.nextAt <= now);
+  const due = await reminderStore().due(now, BATCH);
   let sent = 0;
   for (const reminder of due) {
-    // A reminder that was missed by more than an hour (server asleep) is skipped, not sent late.
-    if (now - reminder.nextAt < 60 * 60_000) {
-      if (await push(reminder, REMINDER_MESSAGES[reminder.sent % REMINDER_MESSAGES.length])) {
-        reminder.sent += 1;
-        sent += 1;
-      }
-    }
-    if (reminders.has(reminder.subscription.endpoint)) reminder.nextAt = nextReminderAt(reminder, now);
+    // Claim first, so two server instances never send the same reminder twice.
+    const late = now - reminder.nextAt >= 60 * 60_000;
+    if (!(await reminderStore().claim(reminder, nextReminderAt(reminder, now), reminder.sent + (late ? 0 : 1)))) continue;
+    // A reminder missed by more than an hour (server asleep) is skipped, not sent late.
+    if (!late && await push(reminder, REMINDER_MESSAGES[reminder.sent % REMINDER_MESSAGES.length])) sent += 1;
   }
-  if (due.length) await persist();
   return sent;
 }
+
+let running = false;
 
 /** Checks for due reminders once a minute while the server runs. */
 export function startReminderLoop(): void {
   if (timer || !remindersEnabled()) return;
-  timer = setInterval(() => { void runDueReminders().catch((error: unknown) => console.error('Reminder run failed:', error)); }, 60_000);
+  timer = setInterval(() => {
+    if (running) return;
+    running = true;
+    void runDueReminders()
+      .catch((error: unknown) => console.error('Reminder run failed:', error instanceof Error ? error.message : error))
+      .finally(() => { running = false; });
+  }, 60_000);
   timer.unref();
 }

@@ -21,12 +21,19 @@ type AdminStatus = {
   textModel: string;
   emailConfigured: boolean;
   emailProvider: 'mailtrap' | 'smtp' | 'none';
+  /** Null when the ratings couldn't be read (e.g. the database is unreachable). */
   ratings: {
     count: number;
     average: number | null;
     distribution: number[];
     recentComments: { score: number; comment: string; at: string }[];
-  };
+  } | null;
+  storage: 'supabase' | 'local';
+  databaseOk: boolean | null;
+  databaseError: string | null;
+  syncAvailable: boolean;
+  remindersEnabled: boolean;
+  reminderCount: number | null;
   adminConfigured: boolean;
   sessionSecretConfigured: boolean;
   conversationStorage: string;
@@ -146,6 +153,15 @@ function AdminPage() {
                   <StatusCard title="Voice calls (Gemini Live)" detail={status.voiceConfigured ? 'API key is set' : 'API key not set'} ok={status.voiceConfigured} icon="graphic_eq" />
                   <StatusCard title="Session emails" detail={status.emailProvider === 'mailtrap' ? 'Sending with Mailtrap' : status.emailProvider === 'smtp' ? 'Sending with SMTP' : 'No provider · dev outbox only'} ok={status.emailConfigured} icon="mail" />
                   <StatusCard title="Admin sign-in" detail={status.adminConfigured && status.sessionSecretConfigured ? 'Protected and configured' : 'Configuration incomplete'} ok={status.adminConfigured && status.sessionSecretConfigured} icon="admin_panel_settings" />
+                  <StatusCard
+                    title="Data storage"
+                    detail={status.storage === 'local'
+                      ? 'Local files · lost on restart. Set up Supabase'
+                      : status.databaseOk ? `Supabase connected${status.syncAvailable ? ' · check-in sync on' : ' · sync off (no publishable key)'}` : 'Supabase set, but tables are missing or the key is wrong'}
+                    ok={status.storage === 'supabase' && status.databaseOk === true}
+                    icon="database"
+                  />
+                  <StatusCard title="Check-in reminders" detail={status.remindersEnabled ? `Push on · ${status.reminderCount ?? '?'} ${status.reminderCount === 1 ? 'device' : 'devices'}` : 'Push keys not set'} ok={status.remindersEnabled} icon="notifications_active" />
                   <StatusCard title="Conversation storage" detail="Not retained after the request" ok icon="privacy_tip" />
                 </div>
                 <section className="admin-panel">
@@ -158,8 +174,19 @@ function AdminPage() {
                   <div className="settings-line"><span>Conversation data</span><strong>{status.conversationStorage}</strong></div>
                 </section>
                 <section className="admin-panel">
+                  <div className="panel-heading"><span className="panel-icon"><Icon>database</Icon></span><div><h2>Data storage</h2><p>Ratings, reminders and backed-up check-ins</p></div></div>
+                  <div className="settings-line"><span>Provider</span><strong className={status.storage === 'supabase' ? 'text-good' : 'text-warn'}>{status.storage === 'supabase' ? 'Supabase (Postgres)' : 'Local files — add SUPABASE_URL and SUPABASE_SECRET_KEY'}</strong></div>
+                  {status.storage === 'supabase' && (
+                    <div className="settings-line"><span>Database tables</span><strong className={status.databaseOk ? 'text-good' : 'text-warn'}>{status.databaseOk ? 'All found' : `Problem: ${status.databaseError ?? 'unknown'} — run the migration in supabase/migrations`}</strong></div>
+                  )}
+                  <div className="settings-line"><span>Check-in sync</span><strong className={status.syncAvailable ? 'text-good' : 'text-warn'}>{status.syncAvailable ? 'Available · people can sign in to back up' : 'Off — add SUPABASE_PUBLISHABLE_KEY'}</strong></div>
+                  <div className="settings-line"><span>Private notes</span><strong>Stay on the device · never uploaded</strong></div>
+                </section>
+                <section className="admin-panel">
                   <div className="panel-heading"><span className="panel-icon"><Icon>star</Icon></span><div><h2>Session ratings</h2><p>From the survey link in end-of-session emails</p></div></div>
-                  {status.ratings.count === 0 ? (
+                  {!status.ratings ? (
+                    <p className="ratings-empty text-warn">Ratings could not be loaded. Check the data storage settings above.</p>
+                  ) : status.ratings.count === 0 ? (
                     <p className="ratings-empty">No ratings yet.</p>
                   ) : (
                     <>
@@ -169,11 +196,11 @@ function AdminPage() {
                       </div>
                       <div className="ratings-bars">
                         {[5, 4, 3, 2, 1].map((score) => {
-                          const n = status.ratings.distribution[score - 1];
+                          const n = status.ratings!.distribution[score - 1];
                           return (
                             <div key={score}>
                               <span>{score} <Icon>star</Icon></span>
-                              <span className="bar"><span style={{ width: `${(n / status.ratings.count) * 100}%` }} /></span>
+                              <span className="bar"><span style={{ width: `${(n / status.ratings!.count) * 100}%` }} /></span>
                               <span>{n}</span>
                             </div>
                           );

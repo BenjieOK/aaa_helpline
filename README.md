@@ -46,6 +46,7 @@ Ayuda is an AI companion, **not** a therapist, doctor or emergency service. This
 
   The recommendation is rule-based and safety-first (any Depressed check-in, heavy feelings, or half the check-ins on the sad side recommend a counsellor). The AI can explain it or be more cautious, never less (`server/insights.ts`).
 - **Check-in reminders.** The bell on the Mood tab sets how often (every hour to once a day) and between which hours. Reminders use **Web Push**, so they arrive even when the app is closed, on Android, Windows, macOS and Linux browsers, and on iPhone or iPad once the app is **added to the Home Screen** (the sheet explains this). Tapping a notification opens the Mood check-in. Without push support, reminders fall back to working while the app is open. Only the push address and schedule are stored on the server, no mood data. The app also has a web app manifest and icons, so it can be installed.
+- **Backup & sync (optional).** With Supabase set up, a cloud button on the Mood tab lets people sign in with their email (a one-time code, or the link in the email) to back up their check-ins and see them on their other devices. **Private notes are never uploaded.** Row Level Security means each person can only read and change their own check-ins. They can sign out or delete their account and backup at any time. Without sign-in, nothing changes: check-ins stay on the device.
 - **Tabs.** **Mood check-in** and **Talk to Ayuda** switch without reloading. A live session keeps going while you log a check-in, and a dot on the Talk tab shows it's live.
 - **Safety.** Crisis contacts are one tap away (**Urgent help**). They open automatically if crisis words are heard. The lines are Ghana's Mental Health Authority 0800 678 678, emergency 112 and ambulance 193, with findahelpline.com for everywhere else. Ayuda's instructions cover limits, consent and crisis responses.
 - **Branding.** The AAA badge, AnyAdvice plum (`#532b53`), Inter and Urbanist fonts, and dark and light themes.
@@ -63,12 +64,15 @@ mic 16 kHz PCM, camera 1 fps JPEG ───────────────�
 Ayuda's 24 kHz audio, transcripts, tool calls ◀──────────────────────────────────── (WebSocket)
 find_counsellors tool call → matched locally from shared/counsellors.ts → tool response
 End session → POST /api/session/email ───▶ check ticket, one email per session ──▶ Mailtrap (or SMTP)
-Email link /rate → POST /api/ratings ────▶ verify signed token → data/ratings.jsonl
+Email link /rate → POST /api/ratings ────▶ verify signed token → Supabase `ratings` (or data/ratings.jsonl)
+Mood tab, signed in ─────────────────────────────────────────────────────────────▶ Supabase `mood_entries`
+                                            (publishable key + the person's login; RLS: own rows only)
 ```
 
 - **Secrets stay on the server.** The browser gets only a single-use token. It must open a session within 60 seconds, and the session lasts at most 30 minutes. Ayuda's model, voice, prompt and tools are locked into the token, so a browser cannot change them.
 - **No conversation storage.** Captions live in the browser tab. A transcript passes through the server only when the person asks to email it, and is not kept.
 - **Email abuse protection.** Sending needs the signed session ticket from that session. Each session can send one email, and requests are rate limited.
+- **Storage.** With Supabase configured, the server keeps ratings, reminder subscriptions and the one-email-per-session record in Postgres using the **secret key** (server only). Those tables have Row Level Security on and no policies, so the browser's publishable key can't touch them. Without Supabase the server uses local files and memory, which is fine for development.
 - **Rating links** carry a signed token. The rating is saved only when the person presses Send, so email link scanners can't submit ratings.
 
 ## Project structure
@@ -84,12 +88,15 @@ server/
   live.ts               Ayuda's system prompt, the find_counsellors tool, token minting
   insights.ts           AI mood summary: request checks, prompt, safety floor on the recommendation
   reminders.ts          Check-in reminders by Web Push: subscriptions, schedule, minute timer
+  db.ts                 Supabase connection (secret key), health check, one-email-per-session, account delete
   mail.ts               Session email (HTML and text), sending via Mailtrap or SMTP, dev outbox
   tickets.ts            Signed session tickets and rating tokens
-  ratings.ts            Rating validation, storage (JSON lines), Care Console summary
+  ratings.ts            Rating validation, storage (Supabase or JSON lines), Care Console summary
   safety.ts             Crisis keyword check and chat validation
   admin-session.ts      Care Console password and signed cookie
   *.test.ts             Node test runner tests
+supabase/
+  migrations/           Database tables and Row Level Security policies (run once per project)
 public/
   sw.js                 Service worker: shows reminder notifications, opens the Mood tab when tapped
   manifest.webmanifest  Install as an app (needed for notifications on iPhone)
@@ -100,6 +107,7 @@ src/
   MoodPage.tsx          Mood check-in: scale, face reading, feelings, triggers, place, summary, history,
                         insights and reminder settings
   moodLog.ts            The on-device mood log (localStorage)
+  cloud.ts              Optional backup & sync: email sign-in, merge with the device log (no notes)
   reminders.ts          Reminder permission, push subscription, in-page fallback
   Orb.tsx               The three.js particle sphere (session modes, or a mood tint)
   useLiveCall.ts        Gemini Live session: audio, video frames, transcript, tool calls, summary
@@ -111,7 +119,7 @@ src/
   RatePage.tsx          /rate page
   ChatPanel.tsx         "Type instead" text chat
   ui.tsx                Icons, AAA logo, tabs, crisis contacts, theme toggle, Sheet dialog
-  *.test.ts             Tests for the mood scale and log
+  *.test.ts             Tests for the mood scale, log and sync merge
   styles.css            All styles (plain CSS)
 ```
 
@@ -146,8 +154,11 @@ All settings are environment variables (`.env` locally, the host's secret manage
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | For reminders in production | Web Push keys. Create with `npx web-push generate-vapid-keys`. In development a pair is made automatically in `data/vapid-dev.json`. Without them, reminders only work while the app is open. |
 | `VAPID_SUBJECT` | No | Contact for push services: `mailto:…` or your site's `https://` address. |
 | `CRON_SECRET` | If the host scales to zero | At least 16 characters. An external scheduler calls `POST /api/reminders/run` with `Authorization: Bearer <CRON_SECRET>` every 5 minutes. |
-| `REMINDERS_FILE` | No | Where reminder subscriptions are saved. Default `data/reminders.json`. |
-| `RATINGS_FILE` | No | Where ratings are saved. Default `data/ratings.jsonl`. |
+| `SUPABASE_URL` | In production (recommended) | Your Supabase project URL, `https://<project-ref>.supabase.co`. |
+| `SUPABASE_SECRET_KEY` | With Supabase | **Server only.** The `sb_secret_…` key (or the legacy `service_role` key as `SUPABASE_SERVICE_ROLE_KEY`). Stores ratings, reminders and the one-email-per-session record. |
+| `SUPABASE_PUBLISHABLE_KEY` | For check-in sync | The `sb_publishable_…` key (or the legacy `anon` key as `SUPABASE_ANON_KEY`). Safe in the browser. Without it, the backup button is hidden. |
+| `REMINDERS_FILE` | No | Without Supabase: where reminder subscriptions are saved. Default `data/reminders.json`. |
+| `RATINGS_FILE` | No | Without Supabase: where ratings are saved. Default `data/ratings.jsonl`. |
 | `PORT` | No | Server port locally (default 8787). Cloud Run sets it. |
 
 Things you are likely to change are in code, in one place:
@@ -158,10 +169,28 @@ Things you are likely to change are in code, in one place:
 - **Ayuda's behaviour:** `VOICE_SYSTEM_PROMPT` in `server/live.ts`.
 - **Mood check-in:** the scale labels and colours (`MOOD_LEVELS`), feelings, triggers (`TRIGGERS`), places (`PLACES`), when extra support appears (`needsSupport`) and the recommendation rules (`recommend`) are in `shared/mood.ts`. Reminder intervals are in `shared/reminders.ts`.
 
+## Set up Supabase (data storage)
+
+Without Supabase the app still runs, but ratings and reminders live in local files, which Cloud Run deletes on every restart, and check-in sync is off.
+
+1. **Create a project** at [supabase.com/dashboard](https://supabase.com/dashboard) → **New project**. Pick a region near your users (e.g. `eu-west-2` London or `eu-central-1` for Ghana) and save the database password somewhere safe.
+2. **Create the tables.** Either:
+   - **SQL Editor:** paste all of `supabase/migrations/20261206000000_init.sql` and press **Run**; or
+   - **CLI:** `npx supabase login`, `npx supabase link --project-ref <project-ref>`, then `npx supabase db push`.
+3. **Copy the keys** from **Project Settings → API Keys** into `.env` (and your host's secrets): `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`. Keep the secret key out of the browser, Git and chat.
+4. **Set up sign-in** (for check-in sync), under **Authentication**:
+   - **URL Configuration:** set **Site URL** to your public address (e.g. `https://helpline.anyadvice.org`) and add **Redirect URLs** `https://helpline.anyadvice.org/mood` and `http://localhost:5175/mood`.
+   - **Sign In / Providers → Email:** keep it enabled. Signing in with the code or link also confirms the address.
+   - **Emails → Templates → Magic Link:** add the code so people can type it (important on iPhone Home Screen apps, where a link opens Safari instead of the app). For example: `<p>Your AnyAdvice sign-in code is <strong>{{ .Token }}</strong></p><p>Or <a href="{{ .ConfirmationURL }}">sign in on this device</a>.</p>`
+   - **Emails → SMTP Settings:** turn on custom SMTP. Supabase's built-in email is only for testing (a few emails an hour). Mailtrap's SMTP works: host `live.smtp.mailtrap.io`, port `587`, user `api`, password = your Mailtrap API token, sender = your verified address.
+5. **Restart the server** and open `/admin`. The **Data storage** card should say *Supabase connected · check-in sync on*. `GET /api/health` shows `"storage":"supabase","databaseOk":true`.
+
+Existing local ratings in `data/ratings.jsonl` aren't copied automatically; they were test data in development.
+
 ## Scripts
 
 - `npm run dev`: API (watch mode) and Vite dev server together.
-- `npm test`: crisis routing, chat validation, voice prompt safety, session tickets, one-email-per-session, rating tokens, counsellor matching, budget handling, availability, directory data, email escaping, admin cookies, the mood scale, support rules, insights and recommendation, the AI summary's safety floor, push address checks, reminder timing and the on-device log.
+- `npm test`: crisis routing, chat validation, voice prompt safety, session tickets, one-email-per-session, rating tokens, counsellor matching, budget handling, availability, directory data, email escaping, admin cookies, the mood scale, support rules, insights and recommendation, the AI summary's safety floor, push address checks, reminder timing, the on-device log, the sync merge (notes never uploaded, deletes on other devices applied) and the local storage fallback.
 - `npm run typecheck`: TypeScript check.
 - `npm run build`: type-check, then build the client (`dist/client`) and server (`dist/server/index.js`).
 - `npm start`: run the built server.
@@ -177,7 +206,7 @@ Things you are likely to change are in code, in one place:
    - Publish a privacy notice covering voice, video, on-device expression reading, emailed transcripts, and mood check-ins kept in the browser.
    - Facial expression reading can be sensitive. Keep it opt-in, as it is now.
 5. **Email.** Verify a sending domain you control in Mailtrap (it gives you the SPF/DKIM records), set `MAILTRAP_API_TOKEN` and `MAILTRAP_SENDER_EMAIL`, and set `PUBLIC_URL`. Watch delivery in [Mailtrap Email Logs](https://mailtrap.io/sending/email_logs).
-6. **Storage.** Ratings and reminder subscriptions are local files. On Cloud Run the disk is temporary, so move ratings to a database. The one-email-per-session check is in memory, so use a shared store if you run several instances.
+6. **Storage.** Set up Supabase ([steps above](#set-up-supabase-data-storage)) so ratings, reminders and the one-email-per-session check survive restarts and work across several instances. Add check-in backup to your privacy notice (email address and check-ins without notes, stored in Supabase), and choose a Supabase region that suits your data-protection obligations (e.g. Ghana's Data Protection Act).
 7. **Secrets.** Use the host's secret manager, a strong admin password, and rotate any key that was exposed.
 8. **Deploy (Google Cloud Run):**
    - Create the service from this folder.

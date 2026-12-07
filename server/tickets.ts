@@ -44,11 +44,4 @@ export function readRatingToken(token: unknown, secret: string): string | null {
   return safeEqual(signature, sign('rate', sessionId, secret)) ? sessionId : null;
 }
 
-/** Each session may send one email. In memory: fine for one instance; use a shared store when scaling out. */
-const used = new Map<string, number>();
-export function claimSessionEmail(sessionId: string, now = Date.now()): boolean {
-  for (const [id, at] of used) if (now - at > TICKET_TTL_MS) used.delete(id);
-  if (used.has(sessionId)) return false;
-  used.set(sessionId, now);
-  return true;
-}
+// The one-email-per-session check lives in db.ts (Supabase when configured, memory otherwise).

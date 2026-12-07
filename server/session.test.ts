@@ -4,7 +4,8 @@ import test from 'node:test';
 import { COUNSELLORS, matchCounsellors, nextOpening, weeklyHours } from '../shared/counsellors.js';
 import { buildSessionEmail, emailProvider, parseTranscript } from './mail.js';
 import { parseRating } from './ratings.js';
-import { claimSessionEmail, newSessionTicket, ratingToken, readRatingToken, readSessionTicket } from './tickets.js';
+import { claimSessionEmail } from './db.js';
+import { newSessionTicket, ratingToken, readRatingToken, readSessionTicket } from './tickets.js';
 
 const SECRET = 'x'.repeat(40);
 
@@ -17,10 +18,10 @@ test('session tickets verify, expire, and resist tampering', () => {
   assert.equal(readSessionTicket(`${ticket}.extra`, SECRET, 2_000), null);
 });
 
-test('each session can send only one email', () => {
+test('each session can send only one email', async () => {
   const { sessionId } = newSessionTicket(SECRET);
-  assert.equal(claimSessionEmail(sessionId), true);
-  assert.equal(claimSessionEmail(sessionId), false);
+  assert.equal(await claimSessionEmail(sessionId), true);
+  assert.equal(await claimSessionEmail(sessionId), false);
 });
 
 test('rating tokens are bound to their session', () => {

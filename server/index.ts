@@ -11,6 +11,8 @@
  *                             check-in reminders by Web Push (see reminders.ts)
  *   POST /api/reminders/run   sends due reminders; for an external scheduler (Bearer CRON_SECRET)
  *   POST /api/admin/login · GET /api/admin/status · POST /api/admin/logout   Care Console
+ *   GET  /api/config          public settings for the browser (Supabase URL + publishable key)
+ *   POST /api/account/delete  deletes a check-in sync account and its backup (Bearer Supabase access token)
  *   GET  /api/health          readiness check (never returns secrets)
  *
  * Secrets (GEMINI_API_KEY, SMTP_*, ADMIN_PASSWORD, SESSION_SECRET) are read from
@@ -36,7 +38,8 @@ import { counsellorsById } from '../shared/counsellors.js';
 import { createLiveToken, LIVE_MODEL, LIVE_VOICE } from './live.js';
 import { buildSessionEmail, emailProvider, isEmailConfigured, parseTranscript, sendEmail } from './mail.js';
 import { parseRating, ratingSummary, saveRating } from './ratings.js';
-import { claimSessionEmail, newSessionTicket, ratingToken, readRatingToken, readSessionTicket } from './tickets.js';
+import { checkDatabase, claimSessionEmail, deleteAccount, publicSupabaseConfig, storageProvider } from './db.js';
+import { newSessionTicket, ratingToken, readRatingToken, readSessionTicket } from './tickets.js';
 import { CRISIS_RESPONSE, isCrisisMessage, parseChatMessages } from './safety.js';
 import { generateInsight, parseInsightRequest } from './insights.js';
 import {
@@ -147,12 +150,26 @@ function requireAdmin(request: Request, response: Response, next: NextFunction):
 }
 
 /** Readiness check for hosting. Reports what is configured, never the values. */
-app.get('/api/health', (_request, response) => {
+app.get('/api/health', async (_request, response) => {
+  const storage = storageProvider();
+  const database = storage === 'supabase' ? await checkDatabase() : null;
   response.json({
     ok: true,
     voiceConfigured: Boolean(process.env.GEMINI_API_KEY),
     nvidiaConfigured: Boolean(process.env.NIM_API_KEY),
+    storage,
+    databaseOk: database ? database.ok : null,
+    syncAvailable: publicSupabaseConfig() !== null,
   });
+});
+
+/**
+ * Public settings for the browser: the Supabase URL and publishable key for
+ * optional check-in sync (safe to share; Row Level Security protects the data).
+ */
+app.get('/api/config', (_request, response) => {
+  response.setHeader('Cache-Control', 'no-store');
+  response.json({ supabase: publicSupabaseConfig() });
 });
 
 /**
@@ -205,7 +222,15 @@ app.post('/api/session/email', emailLimiter, async (request, response) => {
     response.status(503).json({ error: 'Email is not set up on this service yet.' });
     return;
   }
-  if (!claimSessionEmail(sessionId)) {
+  let claimed = false;
+  try {
+    claimed = await claimSessionEmail(sessionId);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : 'Session email claim failed');
+    response.status(503).json({ error: 'The email could not be sent right now. Please try again later.' });
+    return;
+  }
+  if (!claimed) {
     response.status(409).json({ error: 'An email has already been sent for this session.' });
     return;
   }
@@ -360,13 +385,17 @@ app.post('/api/reminders', reminderLimiter, async (request, response) => {
 
 app.post('/api/reminders/remove', reminderLimiter, async (request, response) => {
   const endpoint = request.body?.endpoint;
-  if (typeof endpoint === 'string') await removeReminder(endpoint);
-  response.json({ removed: true });
+  try {
+    if (typeof endpoint === 'string') await removeReminder(endpoint);
+    response.json({ removed: true });
+  } catch {
+    response.status(503).json({ error: 'Reminders could not be turned off right now. Please try again later.' });
+  }
 });
 
 app.post('/api/reminders/test', reminderLimiter, async (request, response) => {
   const endpoint = request.body?.endpoint;
-  const sent = typeof endpoint === 'string' && await sendTestReminder(endpoint);
+  const sent = typeof endpoint === 'string' && await sendTestReminder(endpoint).catch(() => false);
   if (!sent) {
     response.status(404).json({ error: 'The test notification could not be sent. Try turning reminders off and on again.' });
     return;
@@ -381,7 +410,34 @@ app.post('/api/reminders/run', async (request, response) => {
     response.status(401).json({ error: 'Not allowed.' });
     return;
   }
-  response.json({ sent: await runDueReminders() });
+  try {
+    response.json({ sent: await runDueReminders() });
+  } catch (error) {
+    console.error('Reminder run failed:', error instanceof Error ? error.message : error);
+    response.status(503).json({ error: 'Reminders could not be sent right now.' });
+  }
+});
+
+/**
+ * Deletes a check-in sync account and its backup, for someone signed in on the
+ * Mood page. Needs their Supabase access token (Authorization: Bearer ...).
+ */
+app.post('/api/account/delete', reminderLimiter, async (request, response) => {
+  const token = request.headers.authorization?.match(/^Bearer ([\w.-]{20,4096})$/)?.[1];
+  if (!token || storageProvider() !== 'supabase') {
+    response.status(token ? 503 : 401).json({ error: token ? 'Accounts are not set up on this server.' : 'Please sign in again first.' });
+    return;
+  }
+  try {
+    if (!(await deleteAccount(token))) {
+      response.status(401).json({ error: 'Your sign-in has expired. Please sign in again, then delete your account.' });
+      return;
+    }
+    response.json({ deleted: true });
+  } catch (error) {
+    console.error('Account delete failed:', error instanceof Error ? error.message : error);
+    response.status(503).json({ error: 'Your account could not be deleted right now. Please try again.' });
+  }
 });
 
 /* Care Console sign-in, status and sign-out. */
@@ -401,15 +457,28 @@ app.post('/api/admin/login', loginLimiter, (request, response) => {
 });
 
 app.get('/api/admin/status', requireAdmin, async (_request, response) => {
+  const storage = storageProvider();
+  const [database, ratings, reminderTotal] = await Promise.all([
+    storage === 'supabase' ? checkDatabase() : Promise.resolve(null),
+    ratingSummary().catch((error: unknown) => {
+      console.error('Reading ratings failed:', error instanceof Error ? error.message : error);
+      return null;
+    }),
+    reminderCount(),
+  ]);
   response.json({
+    storage,
+    databaseOk: database ? database.ok : null,
+    databaseError: database?.error ?? null,
+    syncAvailable: publicSupabaseConfig() !== null,
     voiceConfigured: Boolean(process.env.GEMINI_API_KEY),
     voiceModel: LIVE_MODEL,
     textModel: process.env.NIM_API_KEY ? MODEL : GEMINI_TEXT_MODEL,
     emailConfigured: isEmailConfigured(),
     emailProvider: emailProvider(),
     remindersEnabled: remindersEnabled(),
-    reminderCount: reminderCount(),
-    ratings: await ratingSummary(),
+    reminderCount: reminderTotal,
+    ratings,
     voiceName: LIVE_VOICE,
     nvidiaConfigured: Boolean(process.env.NIM_API_KEY),
     model: MODEL,

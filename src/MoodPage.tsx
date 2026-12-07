@@ -14,9 +14,10 @@
  *                what lifts them, what brings them down, what sets off anger), a
  *                safety-first recommendation and, on request, an AI summary.
  *
- * Check-ins are stored on this device only (see moodLog.ts).
+ * Check-ins are stored on this device (see moodLog.ts). People can choose to
+ * sign in and back them up across devices, without their private notes (see cloud.ts).
  */
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { BRAND, COMPANION_NAME } from '../shared/brand';
 import type { Counsellor } from '../shared/counsellors';
 import {
@@ -26,6 +27,7 @@ import {
   type FaceRead, type MoodAnalysis, type MoodEntry, type MoodKind, type Pattern, type RecommendationKind,
 } from '../shared/mood';
 import { minuteLabel, REMINDER_INTERVALS } from '../shared/reminders';
+import { useCloud, type Cloud } from './cloud';
 import { CounsellorProfile, DirectorySheet } from './Counsellors';
 import { EXPRESSIONS } from './expression';
 import { loadMoodLog, saveMoodLog } from './moodLog';
@@ -128,7 +130,7 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
   const [note, setNote] = useState('');
   const [showAllFeelings, setShowAllFeelings] = useState(false);
   const [saved, setSaved] = useState<MoodEntry | null>(null);
-  const [sheet, setSheet] = useState<'crisis' | 'directory' | 'reminders' | null>(null);
+  const [sheet, setSheet] = useState<'crisis' | 'directory' | 'reminders' | 'sync' | null>(null);
   const [directoryConcern, setDirectoryConcern] = useState('');
   const [profile, setProfile] = useState<Counsellor | null>(null);
   const [reminders, setReminders] = useState<ReminderSettings>(loadReminderSettings);
@@ -139,6 +141,31 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
   const mainRef = useRef<HTMLElement>(null);
 
   useLocalReminders(reminders);
+
+  // Optional backup across devices. Syncs on sign-in and when the app comes back into view.
+  const cloud = useCloud();
+  const logRef = useRef(log);
+  logRef.current = log;
+  const applyLog = useCallback((next: MoodEntry[]) => {
+    logRef.current = next;
+    setLog(next);
+    saveMoodLog(next);
+  }, []);
+  const { sync, user: cloudUser } = cloud;
+  const syncNow = useCallback(() => sync(() => logRef.current, applyLog), [sync, applyLog]);
+  useEffect(() => {
+    if (!cloudUser) return;
+    void syncNow();
+    let last = Date.now();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && Date.now() - last > 60_000) {
+        last = Date.now();
+        void syncNow();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [cloudUser?.id, syncNow]);
 
   // Keep the clock on the Emotion option current.
   useEffect(() => {
@@ -208,23 +235,27 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
       note: note.trim() ? note.trim().slice(0, 1000) : undefined,
       at: new Date().toISOString(),
     };
-    const next = [entry, ...log];
-    setLog(next);
-    saveMoodLog(next);
+    applyLog([entry, ...log]);
+    cloud.pushEntry(entry);
     setSaved(entry);
     setStep('done');
   };
 
   const remove = (id: string) => {
-    const next = log.filter((entry) => entry.id !== id);
-    setLog(next);
-    saveMoodLog(next);
+    applyLog(log.filter((entry) => entry.id !== id));
+    cloud.removeEntry(id);
   };
 
-  const clearAll = () => {
-    if (!window.confirm('Delete all your check-ins from this device? This cannot be undone.')) return;
-    setLog([]);
-    saveMoodLog([]);
+  const clearAll = async () => {
+    const where = cloud.user ? 'from this device and your backup' : 'from this device';
+    if (!window.confirm(`Delete all your check-ins ${where}? This cannot be undone.`)) return;
+    if (cloud.user) {
+      try { await cloud.removeAll(); } catch (error) {
+        window.alert(error instanceof Error ? error.message : 'Your backup could not be deleted right now.');
+        return;
+      }
+    }
+    applyLog([]);
   };
 
   const openDirectory = (concern: string) => {
@@ -247,6 +278,17 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
         <a className="badge-link" href="/mood" aria-label={`${BRAND.product}, home`}><LogoBadge size={48} /></a>
         {tabs}
         <div className="mood-top-actions">
+          {cloud.available && (
+            <button
+              type="button"
+              className={`glass-button ${cloud.user ? 'is-on' : ''}`}
+              onClick={() => setSheet('sync')}
+              aria-label={cloud.user ? 'Backup is on. Manage it' : 'Back up and sync your check-ins'}
+              title="Backup & sync"
+            >
+              <Icon>{cloud.syncing ? 'cloud_sync' : cloud.user ? 'cloud_done' : 'cloud'}</Icon>
+            </button>
+          )}
           <button
             type="button"
             className={`glass-button ${reminders.enabled ? 'is-on' : ''}`}
@@ -300,7 +342,7 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
               </button>
             )}
 
-            <MoodHistory log={log} week={week} onRemove={remove} onClear={clearAll} onInsights={() => setStep('insights')} />
+            <MoodHistory log={log} week={week} backedUp={Boolean(cloud.user)} onRemove={remove} onClear={() => void clearAll()} onInsights={() => setStep('insights')} />
           </section>
         )}
 
@@ -431,7 +473,7 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
         )}
       </main>
 
-      <p className="voice-footnote">Check-ins are saved only on this device. {COMPANION_NAME} is an AI companion, not a therapist or emergency service.</p>
+      <p className="voice-footnote">{cloud.user ? 'Check-ins are saved on this device and backed up to your account (private notes stay here).' : 'Check-ins are saved only on this device.'} {COMPANION_NAME} is an AI companion, not a therapist or emergency service.</p>
 
       {sheet === 'crisis' && (
         <Sheet title="You deserve support right now" icon="support" tone="crisis" onClose={() => setSheet(null)}>
@@ -444,6 +486,9 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
       )}
       {sheet === 'reminders' && (
         <ReminderSheet settings={reminders} onChange={setReminders} onClose={() => setSheet(null)} />
+      )}
+      {sheet === 'sync' && (
+        <SyncSheet cloud={cloud} count={log.length} onSync={syncNow} onDeleted={() => applyLog([])} onClose={() => setSheet(null)} />
       )}
       {profile && <CounsellorProfile counsellor={profile} onClose={() => setProfile(null)} />}
     </div>
@@ -534,9 +579,10 @@ function DoneMessage({ entry, onTalk, onDirectory, onCrisis }: {
 }
 
 /** Past check-ins: a seven-day strip and the list, with a way into Insights. */
-function MoodHistory({ log, week, onRemove, onClear, onInsights }: {
+function MoodHistory({ log, week, backedUp, onRemove, onClear, onInsights }: {
   log: MoodEntry[];
   week: { date: Date; value: number | null }[];
+  backedUp: boolean;
   onRemove: (id: string) => void;
   onClear: () => void;
   onInsights: () => void;
@@ -593,7 +639,9 @@ function MoodHistory({ log, week, onRemove, onClear, onInsights }: {
         {log.length > shown.length && <button type="button" className="sheet-secondary" onClick={() => setShowAll(true)}>Show all {log.length}</button>}
         <button type="button" className="sheet-secondary" onClick={onClear}><Icon>delete_sweep</Icon> Clear all</button>
       </div>
-      <p className="mood-small"><Icon>lock</Icon> Saved only in this browser. Nothing is sent to {BRAND.org} unless you ask for an AI summary.</p>
+      <p className="mood-small"><Icon>lock</Icon> {backedUp
+        ? 'Backed up to your account. Only you can see it. Private notes stay on this device.'
+        : `Saved only in this browser. Nothing is sent to ${BRAND.org} unless you ask for an AI summary.`}</p>
     </section>
   );
 }
@@ -918,6 +966,117 @@ function ReminderSheet({ settings, onChange, onClose }: {
         </button>
       </div>
       <p className="mood-small"><Icon>lock</Icon> Only this device's notification address and your schedule are stored for reminders. No mood data.</p>
+    </Sheet>
+  );
+}
+
+/** Backup & sync: sign in with an emailed code (or link), then sync, sign out or delete. */
+function SyncSheet({ cloud, count, onSync, onDeleted, onClose }: {
+  cloud: Cloud;
+  count: number;
+  onSync: () => Promise<void>;
+  onDeleted: () => void;
+  onClose: () => void;
+}) {
+  const [email, setEmail] = useState('');
+  const [code, setCode] = useState('');
+  const [sentTo, setSentTo] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try { await action(); } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : 'Something went wrong. Please try again.');
+    } finally { setBusy(false); }
+  };
+
+  const send = (event: FormEvent) => {
+    event.preventDefault();
+    void run(async () => {
+      await cloud.sendCode(email);
+      setSentTo(email.trim());
+      setCode('');
+    });
+  };
+
+  const verify = (event: FormEvent) => {
+    event.preventDefault();
+    void run(async () => { await cloud.verifyCode(sentTo, code); });
+  };
+
+  if (cloud.user) {
+    const synced = cloud.lastSynced ? new Date(cloud.lastSynced) : null;
+    return (
+      <Sheet title="Backup & sync" icon="cloud_done" onClose={onClose}>
+        <p className="reminder-ok sync-account"><Icon>verified_user</Icon><span>Signed in as <strong>{cloud.user.email}</strong></span></p>
+        <p className="sheet-copy">
+          Your check-ins are backed up and appear on any device where you sign in with this email.
+          {synced ? ` Last synced ${dayLabel(synced).toLowerCase()} at ${timeLabel(synced)}.` : ''}
+        </p>
+        {(error || cloud.error) && <p className="form-error" role="alert">{error || cloud.error}</p>}
+        {message && <p className="reminder-ok" role="status"><Icon>check_circle</Icon>{message}</p>}
+        <div className="sheet-actions">
+          <button type="button" className="sheet-secondary" disabled={busy} onClick={() => run(async () => { await cloud.signOut(); onClose(); })}>
+            Sign out
+          </button>
+          <button type="button" className="call-button" disabled={busy || cloud.syncing} onClick={() => run(async () => { await onSync(); setMessage('Up to date.'); })}>
+            <Icon>sync</Icon> {cloud.syncing ? 'Syncing…' : 'Sync now'}
+          </button>
+        </div>
+        <p className="mood-small"><Icon>lock</Icon> Private notes are never uploaded. Only you can read your backup.</p>
+        <button
+          type="button"
+          className="sync-danger"
+          disabled={busy}
+          onClick={() => {
+            if (!window.confirm('Delete your account and all backed-up check-ins? Check-ins on this device are deleted too. This cannot be undone.')) return;
+            void run(async () => { await cloud.deleteAccount(); onDeleted(); onClose(); });
+          }}
+        >
+          <Icon>delete_forever</Icon> Delete my account and backup
+        </button>
+      </Sheet>
+    );
+  }
+
+  return (
+    <Sheet title="Back up your check-ins" icon="cloud" onClose={onClose}>
+      <p className="sheet-copy">
+        Sign in with your email to keep your check-ins safe and see them on your other devices.
+        {count > 0 ? ` The ${count} ${count === 1 ? 'check-in' : 'check-ins'} on this device will be backed up.` : ''}
+      </p>
+      <ul className="sync-points">
+        <li><Icon>lock</Icon>Only you can see your check-ins.</li>
+        <li><Icon>edit_off</Icon>Private notes stay on this device and are never uploaded.</li>
+        <li><Icon>delete</Icon>You can delete your account and backup at any time.</li>
+      </ul>
+      {!sentTo ? (
+        <form className="sync-form" onSubmit={send}>
+          <label>
+            Email
+            <input type="email" autoComplete="email" inputMode="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" />
+          </label>
+          <button type="submit" className="call-button" disabled={busy || !email.includes('@')}><Icon>mail</Icon> {busy ? 'Sending…' : 'Email me a code'}</button>
+        </form>
+      ) : (
+        <form className="sync-form" onSubmit={verify}>
+          <p className="reminder-note"><Icon>mark_email_read</Icon><span>We sent an email to <strong>{sentTo}</strong>. Enter the code from it, or open its link on this device.</span></p>
+          <label>
+            Code
+            <input
+              type="text" inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9 ]{6,12}" maxLength={12}
+              value={code} onChange={(event) => setCode(event.target.value)} placeholder="123456"
+            />
+          </label>
+          <button type="submit" className="call-button" disabled={busy || code.replace(/\s/g, '').length < 6}><Icon>login</Icon> {busy ? 'Checking…' : 'Sign in'}</button>
+          <button type="button" className="sheet-secondary" disabled={busy} onClick={() => { setSentTo(''); setError(''); }}>Use a different email</button>
+        </form>
+      )}
+      {(error || cloud.error) && <p className="form-error" role="alert">{error || cloud.error}</p>}
     </Sheet>
   );
 }

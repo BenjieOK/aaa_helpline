@@ -1002,3 +1002,25 @@ html:not(.dark) .orb-glow { mix-blend-mode: multiply; opacity: calc(.12 + var(--
 @media (prefers-reduced-motion: reduce) {
   .mood-bloom .mood-dot, .tab-live { animation: none; }
 }
+
+/* Backup & sync sheet */
+.sync-points { display: grid; gap: 8px; margin: 0 0 16px; padding: 0; list-style: none; color: var(--c-ink-2); font-size: 14px; }
+.sync-points li { display: flex; align-items: center; gap: 10px; }
+.sync-points .icon { color: var(--c-brand); font-size: 19px; }
+.sync-form { display: grid; gap: 10px; }
+.sync-form .reminder-note { margin: 0; }
+.sync-form label { display: flex; flex-direction: column; gap: 6px; color: var(--c-ink-2); font-size: 13px; font-weight: 650; }
+.sync-form input {
+  height: 46px; padding: 0 14px; border: 1px solid var(--c-border); border-radius: 12px; background: var(--c-page); color: var(--c-ink); font: inherit; font-size: 16px;
+}
+.sync-form input[inputmode="numeric"] { letter-spacing: 0.3em; font-variant-numeric: tabular-nums; }
+.sync-form input:focus-visible { outline: 2px solid var(--c-brand); outline-offset: 1px; }
+.sync-form .call-button, .sync-form .sheet-secondary { width: 100%; justify-content: center; }
+.sync-account { margin: 0 0 10px; }
+.sync-account span { color: var(--c-ink-2); }
+.sync-danger {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 18px; padding: 6px 0; border: 0; background: none;
+  color: var(--c-danger); font: inherit; font-size: 13px; cursor: pointer;
+}
+.sync-danger .icon { font-size: 17px; }
+.sync-danger:disabled { opacity: 0.5; cursor: default; }
