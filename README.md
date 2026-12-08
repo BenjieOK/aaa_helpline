@@ -8,16 +8,19 @@ The first tab, **Mood check-in**, lets people log how they feel on a scale from 
 
 Ayuda is an AI companion, **not** a therapist, doctor or emergency service. This is a demo. See [Before launch](#before-launch).
 
+**Docs:** [Safeguarding framework](docs/SAFEGUARDING.md) · [How Ayuda is guided](docs/AI-COMPANION.md) · [Testing and safety scenarios](docs/TESTING.md) · [TODO and review notes](docs/TODO.md)
+
 | Path | What it is |
 | --- | --- |
 | `/` | The **Mood check-in** tab: the first tab and the page the app opens on (`/mood` works too) |
 | `/talk` | The session screen with Ayuda (the **Talk to Ayuda** tab) |
+| `/safeguarding` | The Safeguarding Policy and Terms of Use as a full page (it also opens as a pop-up from the app) |
 | `/rate` | Rating page opened from the session email |
-| `/admin` | Care Console: configuration status, session ratings, launch checklist (password protected) |
+| `/admin` | Care Console: analytics and charts, people and their sessions, ratings and reviews, AI and voice settings, system status (password protected) |
 
 ## Features
 
-- **Voice session.** Real-time, interruptible speech through the Gemini Live API, with live captions for both sides. You can mute the mic, hide the captions or choose **Type instead** to use a text chat.
+- **Voice session.** Real-time, interruptible speech through the Gemini Live API. Before starting, people can tap a topic ("Stress or worry", "Can't sleep", "I just want to vent", "Find a counsellor"…) so Ayuda knows where to begin. Live captions follow the conversation turn by turn and always show the newest words; **Full conversation** opens the whole transcript. You can mute the mic, hide the captions or choose **Type instead** to use a text chat.
 - **Video and facial sentiment.** With the camera on, Ayuda sees about one frame a second and may gently check in ("You look a little tired. Is that how you feel?"). A separate reader runs **on the device** (MediaPipe Face Landmarker) and shows an expression estimate on the camera tile: calm, smiling, low, tense or surprised. That reader uploads nothing. The summary shows the mix of expressions over the session. These are cues, not a diagnosis.
 - **Counsellor and therapist recommendations.** Ayuda calls a `find_counsellors` tool with the concerns she heard, plus any preferred format, language or budget. The best matches appear as cards.
 - **Directory and profiles.** A browsable directory of 18 counsellors, therapists, psychologists, psychiatrists and coaches. You can filter by type, topic, format and language, and sort by recommended, rating, fee or soonest available. Each profile shows:
@@ -29,14 +32,14 @@ Ayuda is an AI companion, **not** a therapist, doctor or emergency service. This
 - **AnyAdvice app call to action.** Cards, profiles, the summary, the email and Ayuda herself encourage people to download the AnyAdvice app to review full profiles and book.
 - **End session, email and rating.** After **End session**, a summary shows the duration, expression mix, suggestions and transcript. The person can enter an email address to receive a branded email with a 1–5 rating survey, the suggested counsellors with links, and the transcript if they tick the box. The survey opens `/rate`, and ratings appear in the Care Console.
 - **Mood check-in.** Modelled on a "state of mind" log:
-  1. Choose **Emotion** (how you feel right now) or **Mood** (how you've felt overall today).
+  1. The start screen greets you by time of day, shows your check-in streak, and asks **How are you feeling right now?** Eight smiley faces, one per step of the scale, drift and bump gently around the top of the screen. Happy and Excited are the biggest; the sad faces get smaller toward Depressed. **Tap a face** to start at that level, or use the slider. A switch chooses **Right now** (an Emotion) or **Today overall** (a Mood).
   2. Move a slider through eight steps: **Depressed** (the deepest end of sad), Sad, A little sad, Okay, A little happy, Happy, Very happy and **Excited** (the peak of happy). The sphere shifts from dim slate indigo through blue and teal to green, gold, orange and coral, and grows slower and smaller toward the sad end.
   3. Optionally press **Read my expression**. The camera reads facial expression **on the device** (the same MediaPipe reader as the session) and suggests a point, e.g. "You look tense. That's close to A little sad. Use this?". The expression is saved with the check-in. Nothing is recorded or uploaded.
   4. Pick the feelings that fit. The list suits the chosen point on the scale, with **Show more**.
   5. Pick what's behind it (24 options such as Work, Money, Family, Partner, Sleep, Loss or grief, Conflict, Loneliness), **where you are** (Home, Work, School, Commuting, Outdoors, Place of worship…; chosen from a list, GPS is never read), and optionally a private note.
   6. The summary responds to the check-in. A Depressed check-in, or Sad with Hopeless, Worthless, Empty or Numb, gets **Talk to Ayuda about this**, **Find a counsellor** (the directory opens filtered to a fitting topic) and **Urgent help**.
 
-  Past check-ins show as a seven-day strip of coloured dots and a list you can delete from. Check-ins stay **only in the browser** (localStorage). With **Talk to Ayuda about this**, Ayuda's greeting mentions the level, feelings, triggers and place, but never the note.
+  Past check-ins show as a seven-day strip of faces and a list you can delete from. Check-ins stay **only in the browser** (localStorage). With **Talk to Ayuda about this**, Ayuda's greeting mentions the level, feelings, triggers and place, but never the note.
 - **Insights** for 7 days, 30 days or all time:
   - average mood, trend, and the share of sad and happy check-ins
   - mood by **time of day** (morning, afternoon, evening, night) and by **place**, with the happiest and hardest marked
@@ -48,7 +51,19 @@ Ayuda is an AI companion, **not** a therapist, doctor or emergency service. This
 - **Check-in reminders.** The bell on the Mood tab sets how often (every hour to once a day) and between which hours. Reminders use **Web Push**, so they arrive even when the app is closed, on Android, Windows, macOS and Linux browsers, and on iPhone or iPad once the app is **added to the Home Screen** (the sheet explains this). Tapping a notification opens the Mood check-in. Without push support, reminders fall back to working while the app is open. Only the push address and schedule are stored on the server, no mood data. The app also has a web app manifest and icons, so it can be installed.
 - **Backup & sync (optional).** With Supabase set up, a cloud button on the Mood tab lets people sign in with their email (a one-time code, or the link in the email) to back up their check-ins and see them on their other devices. **Private notes are never uploaded.** Row Level Security means each person can only read and change their own check-ins. They can sign out or delete their account and backup at any time. Without sign-in, nothing changes: check-ins stay on the device.
 - **Tabs.** **Mood check-in** and **Talk to Ayuda** switch without reloading. A live session keeps going while you log a check-in, and a dot on the Talk tab shows it's live.
-- **Safety.** Crisis contacts are one tap away (**Urgent help**). They open automatically if crisis words are heard. The lines are Ghana's Mental Health Authority 0800 678 678, emergency 112 and ambulance 193, with findahelpline.com for everywhere else. Ayuda's instructions cover limits, consent and crisis responses.
+- **Safety.** Crisis contacts are one tap away (**Urgent help**): Ghana's Mental Health Authority 0800 678 678, emergency 112, ambulance 193 and police 191, with findahelpline.com for everywhere else.
+  - Risk words are recognised by type (suicide, self-harm, harm to others, abuse, medical emergency). In a voice session the crisis sheet opens automatically; in the text chat the message is **not sent to the AI** and a fixed reply for that risk type is shown.
+  - Ayuda follows a written practice guide based on WHO, APA and safe-messaging guidance, and never calls itself a counsellor or therapist ([details](docs/AI-COMPANION.md)).
+- **Safeguarding policy and terms.** Before the first session, people confirm they are 18+ and accept the policy, which opens as a pop-up. It is also linked from the About sheet, the chat, the Mood tab and every session email, and is at `/safeguarding`. The text is in `shared/policy.ts`; it is a draft that needs legal and clinical review.
+- **Ratings and reviews.** At the end of a voice session and after every mood check-in, a card asks for 1–5 stars and an optional review. The survey link in the session email still works too. Everything appears in the Care Console.
+- **Care Console (`/admin`).** For the AnyAdvice team, with a period picker (7, 30, 90 days, all time):
+  - **Overview:** people (new and returning), repeat users, sessions, voice time, average and median session length, average mood, rating and crisis-support count, each compared with the previous period; an **AI summary** that explains the numbers and suggests what to look at next; charts of activity by day, hour and weekday, session length, topics, mood levels, mood over time, triggers and places; and safety signals. Every chart has a **Table** switch.
+  - **People:** everyone who used the service, by **email** when they gave one (for a session email or check-in backup) and by device otherwise. Select a person to see each session: date and time, length, topic or mood, triggers, rating and review. Search, filter (repeat, new, with email, crisis support shown) and **Export CSV**.
+  - **Feedback:** ratings by page (voice, mood, chat) and all reviews, filterable.
+  - **AI & voice:** change the **voice model**, **Ayuda's voice** (a dropdown of Gemini's 30 voices with their character), the text chat provider and model, and the summary model. Saved on the server; new sessions use them immediately. Ayuda's instructions are not editable here (they need clinical sign-off).
+  - **System:** configuration status, what is stored, and the launch checklist.
+
+  The analytics come from **usage records**: when each session or check-in started, how long it took, and a few fixed facts (topic, turns, counsellors suggested, mood level, triggers, place, whether risk words were detected). **Never** what was said or typed, and never private notes (`server/activity.ts`). The AI summary sees only aggregates, without emails.
 - **Branding.** The AAA badge, AnyAdvice plum (`#532b53`), Inter and Urbanist fonts, and dark and light themes.
 
 > **Demo data.** Every counsellor profile, schedule, rating and testimonial in `shared/counsellors.ts` is a sample. The UI and emails label them as samples. Replace them with verified professionals and real reviews before launch.
@@ -71,6 +86,7 @@ Mood tab, signed in ────────────────────
 
 - **Secrets stay on the server.** The browser gets only a single-use token. It must open a session within 60 seconds, and the session lasts at most 30 minutes. Ayuda's model, voice, prompt and tools are locked into the token, so a browser cannot change them.
 - **No conversation storage.** Captions live in the browser tab. A transcript passes through the server only when the person asks to email it, and is not kept.
+- **Usage records, not content.** Each session or check-in sends a small record (time, length, topic or mood level) to `POST /api/activity` for the Care Console, with a random device id and the person's email if they gave one. Voice session records are tied to the signed session ticket.
 - **Email abuse protection.** Sending needs the signed session ticket from that session. Each session can send one email, and requests are rate limited.
 - **Storage.** With Supabase configured, the server keeps ratings, reminder subscriptions and the one-email-per-session record in Postgres using the **secret key** (server only). Those tables have Row Level Security on and no policies, so the browser's publishable key can't touch them. Without Supabase the server uses local files and memory, which is fine for development.
 - **Rating links** carry a signed token. The rating is saved only when the person presses Send, so email link scanners can't submit ratings.
@@ -79,20 +95,26 @@ Mood tab, signed in ────────────────────
 
 ```
 shared/                 Used by both browser and server
-  brand.ts              Names (Ayuda, AnyAdvice), website, app download links, crisis lines
+  brand.ts              Names (Ayuda, AnyAdvice), website, app download links, crisis lines, legal details
+  policy.ts             The Safeguarding Policy and Terms of Use (shown as a pop-up and at /safeguarding)
   counsellors.ts        Demo directory, availability (next opening, weekly hours), matching
   mood.ts               Mood scale and colours, feelings, triggers, places, insights and recommendation
   reminders.ts          Reminder intervals and next-reminder timing
 server/
   index.ts              Express app and all API routes
-  live.ts               Ayuda's system prompt, the find_counsellors tool, token minting
+  companion.ts          Ayuda's practice guide: role, listening, techniques, safety, boundaries (voice and text)
+  live.ts               Voice session config, the find_counsellors tool, token minting
   insights.ts           AI mood summary: request checks, prompt, safety floor on the recommendation
   reminders.ts          Check-in reminders by Web Push: subscriptions, schedule, minute timer
   db.ts                 Supabase connection (secret key), health check, one-email-per-session, account delete
   mail.ts               Session email (HTML and text), sending via Mailtrap or SMTP, dev outbox
   tickets.ts            Signed session tickets and rating tokens
-  ratings.ts            Rating validation, storage (Supabase or JSON lines), Care Console summary
-  safety.ts             Crisis keyword check and chat validation
+  ratings.ts            Ratings and reviews (talk, chat, mood): validation, storage (Supabase or JSON lines)
+  activity.ts           Usage records for analytics: validation and storage (never content or notes)
+  analytics.ts          Care Console numbers: people, repeat use, session time, charts data, per-person history
+  admin-summary.ts      The Care Console's AI summary (aggregates only)
+  settings.ts           AI settings changeable in the Care Console: models, voice, text provider
+  safety.ts             Risk detection by type, fixed safety replies, chat validation
   admin-session.ts      Care Console password and signed cookie
   *.test.ts             Node test runner tests
 supabase/
@@ -110,7 +132,10 @@ src/
   cloud.ts              Optional backup & sync: email sign-in, merge with the device log (no notes)
   reminders.ts          Reminder permission, push subscription, in-page fallback
   Orb.tsx               The three.js particle sphere (session modes, or a mood tint)
+  MoodFace.tsx          The eight mood smileys (SVG) and the floating faces on the start screen
   useLiveCall.ts        Gemini Live session: audio, video frames, transcript, tool calls, summary
+  liveText.ts           Caption turns, caption tails, topics and the opening note (tested)
+  Policy.tsx            The policy pop-up, policy link and /safeguarding page
   audio.ts              Microphone capture (AudioWorklet) and gapless playback
   useCamera.ts          Camera, frame capture, expression loop
   expression.ts         MediaPipe loading and blendshape → expression scoring
@@ -118,8 +143,13 @@ src/
   SessionSummary.tsx    End-of-session summary and email form
   RatePage.tsx          /rate page
   ChatPanel.tsx         "Type instead" text chat
+  Feedback.tsx          The rating and review card (end of a session, after a check-in)
+  analytics.ts          Device id, remembered email, usage records and feedback sent to the server
+  admin/AdminPage.tsx   The Care Console: overview, people, feedback, AI & voice, system
+  admin/charts.tsx      SVG charts with tooltips and table views
   ui.tsx                Icons, AAA logo, tabs, crisis contacts, theme toggle, Sheet dialog
-  *.test.ts             Tests for the mood scale, log and sync merge
+  *.test.ts             Tests for the mood scale, log, sync merge, live captions and the policy
+docs/                   Safeguarding framework, AI companion guide, testing, TODO
   styles.css            All styles (plain CSS)
 ```
 
@@ -143,6 +173,9 @@ All settings are environment variables (`.env` locally, the host's secret manage
 | `GEMINI_LIVE_MODEL` | No | Live model. Default `gemini-3.1-flash-live-preview`. |
 | `GEMINI_VOICE` | No | Ayuda's voice. Default `Aoede`. |
 | `GEMINI_TEXT_MODEL` | No | Text chat model. Default `gemini-flash-latest`. |
+| `GEMINI_INSIGHTS_MODEL` | No | Model for mood summaries and the Care Console's AI summary. Default: the text model. |
+
+The models and voice above are only **defaults**: you can change them any time in the Care Console under **AI & voice**, without a redeploy.
 | `NIM_API_KEY`, `NIM_MODEL` | No | Use NVIDIA NIM for the text chat instead of Gemini. |
 | `MAILTRAP_API_TOKEN` | For real email (recommended) | Sends session emails through the Mailtrap Email API. Create it at [API Tokens](https://mailtrap.io/settings/api-tokens). If set, it takes priority over SMTP. |
 | `MAILTRAP_SENDER_EMAIL`, `MAILTRAP_SENDER_NAME` | With Mailtrap | The From address, on a domain you've verified in [Mailtrap Sending Domains](https://mailtrap.io/domains). The default demo sender `hello@demomailtrap.co` only delivers to your own Mailtrap account email. |
@@ -159,6 +192,7 @@ All settings are environment variables (`.env` locally, the host's secret manage
 | `SUPABASE_PUBLISHABLE_KEY` | For check-in sync | The `sb_publishable_…` key (or the legacy `anon` key as `SUPABASE_ANON_KEY`). Safe in the browser. Without it, the backup button is hidden. |
 | `REMINDERS_FILE` | No | Without Supabase: where reminder subscriptions are saved. Default `data/reminders.json`. |
 | `RATINGS_FILE` | No | Without Supabase: where ratings are saved. Default `data/ratings.jsonl`. |
+| `ACTIVITY_FILE`, `SETTINGS_FILE` | No | Without Supabase: where usage records and Care Console settings are saved. Defaults `data/activity.jsonl`, `data/settings.json`. |
 | `PORT` | No | Server port locally (default 8787). Cloud Run sets it. |
 
 Things you are likely to change are in code, in one place:
@@ -166,7 +200,7 @@ Things you are likely to change are in code, in one place:
 - **Name, website and app links:** `shared/brand.ts`. `COMPANION_NAME` is used in the UI, emails and Ayuda's prompt. When the app is in the stores, set `APP_STORE_URL` and `PLAY_STORE_URL`, and store buttons replace the "Get the app" link. When anyadvice.org has profile pages, update `counsellorProfileUrl`.
 - **Crisis lines:** `CRISIS_LINES` in `shared/brand.ts`.
 - **Directory:** `COUNSELLORS` in `shared/counsellors.ts`. Keep the `Counsellor` shape, or map your data into it. Matching, the directory, profiles and emails then work unchanged.
-- **Ayuda's behaviour:** `VOICE_SYSTEM_PROMPT` in `server/live.ts`.
+- **Ayuda's behaviour:** the practice guide in `server/companion.ts` (see [docs/AI-COMPANION.md](docs/AI-COMPANION.md)). Models and voice: the Care Console.
 - **Mood check-in:** the scale labels and colours (`MOOD_LEVELS`), feelings, triggers (`TRIGGERS`), places (`PLACES`), when extra support appears (`needsSupport`) and the recommendation rules (`recommend`) are in `shared/mood.ts`. Reminder intervals are in `shared/reminders.ts`.
 
 ## Set up Supabase (data storage)
@@ -175,7 +209,7 @@ Without Supabase the app still runs, but ratings and reminders live in local fil
 
 1. **Create a project** at [supabase.com/dashboard](https://supabase.com/dashboard) → **New project**. Pick a region near your users (e.g. `eu-west-2` London or `eu-central-1` for Ghana) and save the database password somewhere safe.
 2. **Create the tables.** Either:
-   - **SQL Editor:** paste all of `supabase/migrations/20261206000000_init.sql` and press **Run**; or
+   - **SQL Editor:** paste all of `supabase/migrations/20261206000000_init.sql` and press **Run**, then do the same with `supabase/migrations/20261208000000_analytics.sql` (usage records, review columns, Care Console settings); or
    - **CLI:** `npx supabase login`, `npx supabase link --project-ref <project-ref>`, then `npx supabase db push`.
 3. **Copy the keys** from **Project Settings → API Keys** into `.env` (and your host's secrets): `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`. Keep the secret key out of the browser, Git and chat.
 4. **Set up sign-in** (for check-in sync), under **Authentication**:
@@ -190,7 +224,7 @@ Existing local ratings in `data/ratings.jsonl` aren't copied automatically; they
 ## Scripts
 
 - `npm run dev`: API (watch mode) and Vite dev server together.
-- `npm test`: crisis routing, chat validation, voice prompt safety, session tickets, one-email-per-session, rating tokens, counsellor matching, budget handling, availability, directory data, email escaping, admin cookies, the mood scale, support rules, insights and recommendation, the AI summary's safety floor, push address checks, reminder timing, the on-device log, the sync merge (notes never uploaded, deletes on other devices applied) and the local storage fallback.
+- `npm test` (69 tests, see [docs/TESTING.md](docs/TESTING.md)): usage-record validation, analytics (people, repeat use, session time, ratings), AI settings, risk detection by type, Ayuda's prompt rules, live captions, the policy text, crisis routing, chat validation, voice prompt safety, session tickets, one-email-per-session, rating tokens, counsellor matching, budget handling, availability, directory data, email escaping, admin cookies, the mood scale, support rules, insights and recommendation, the AI summary's safety floor, push address checks, reminder timing, the on-device log, the sync merge (notes never uploaded, deletes on other devices applied) and the local storage fallback.
 - `npm run typecheck`: TypeScript check.
 - `npm run build`: type-check, then build the client (`dist/client`) and server (`dist/server/index.js`).
 - `npm start`: run the built server.
@@ -198,13 +232,14 @@ Existing local ratings in `data/ratings.jsonl` aren't copied automatically; they
 
 ## Before launch
 
-1. **Clinical review.** Have a qualified mental-health professional review Ayuda's prompt, the crisis wording, the camera check-ins and the referral flow. The keyword crisis check is a safety net, not a risk assessment.
+1. **Clinical and legal review.** Have a clinician licensed by the Ghana Psychology Council review Ayuda's guide (`server/companion.ts`), the crisis wording, the camera check-ins and the referral flow, and run the [safety scenarios](docs/TESTING.md#safety-scenarios-red-team). Have a lawyer qualified in Ghana review the policy (`shared/policy.ts`) and fill in `LEGAL` in `shared/brand.ts`. The keyword check is a safety net, not a risk assessment. Full list: [docs/TODO.md](docs/TODO.md).
 2. **Replace demo data.** Load verified, licensed professionals and real reviews into the directory (ideally from the AnyAdvice platform), and set the real app-store links.
 3. **Check the crisis lines** are current for every country you serve.
 4. **Privacy and consent.**
    - Voice and video go to Google Gemini. Review Google's data terms; the paid tier differs from the free tier.
    - Publish a privacy notice covering voice, video, on-device expression reading, emailed transcripts, and mood check-ins kept in the browser.
    - Facial expression reading can be sensitive. Keep it opt-in, as it is now.
+   - Usage records linked to an email are health-related personal data. The policy (section 9) explains them; have your lawyer confirm whether you also need a separate opt-in, and set a retention period (see [docs/TODO.md](docs/TODO.md)).
 5. **Email.** Verify a sending domain you control in Mailtrap (it gives you the SPF/DKIM records), set `MAILTRAP_API_TOKEN` and `MAILTRAP_SENDER_EMAIL`, and set `PUBLIC_URL`. Watch delivery in [Mailtrap Email Logs](https://mailtrap.io/sending/email_logs).
 6. **Storage.** Set up Supabase ([steps above](#set-up-supabase-data-storage)) so ratings, reminders and the one-email-per-session check survive restarts and work across several instances. Add check-in backup to your privacy notice (email address and check-ins without notes, stored in Supabase), and choose a Supabase region that suits your data-protection obligations (e.g. Ghana's Data Protection Act).
 7. **Secrets.** Use the host's secret manager, a strong admin password, and rotate any key that was exposed.

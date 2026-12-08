@@ -40,7 +40,7 @@ export function publicSupabaseConfig(): { url: string; publishableKey: string } 
 export async function checkDatabase(): Promise<{ ok: boolean; error?: string }> {
   const supabase = db();
   if (!supabase) return { ok: false, error: 'Not configured' };
-  const checks = await Promise.all(['ratings', 'session_emails', 'reminders', 'mood_entries']
+  const checks = await Promise.all(['ratings', 'session_emails', 'reminders', 'mood_entries', 'activity', 'app_settings']
     .map((table) => supabase.from(table).select('*', { count: 'exact', head: true }).then(({ error }) => (error ? `${table}: ${error.message}` : ''))));
   const errors = checks.filter(Boolean);
   return errors.length ? { ok: false, error: errors.join('; ') } : { ok: true };
@@ -70,20 +70,31 @@ export async function claimSessionEmail(sessionId: string, now = Date.now()): Pr
   return true;
 }
 
+/** Undoes a claim when the email could not be sent, so the person can try again. */
+export async function releaseSessionEmail(sessionId: string): Promise<void> {
+  const supabase = db();
+  if (supabase) {
+    const { error } = await supabase.from('session_emails').delete().eq('session_id', sessionId);
+    if (error) throw new Error(`Could not release the session email: ${error.message}`);
+    return;
+  }
+  claimed.delete(sessionId);
+}
+
 // ── Deleting a check-in sync account ──────────────────────────────────────────
 
 /**
  * Deletes the signed-in person's account. Their backed-up check-ins go with it
  * (mood_entries cascades on delete). The access token proves who they are; it
  * is checked with Supabase Auth, never trusted on its own.
- * Returns false when the token isn't valid.
+ * Returns false when the token isn't valid, otherwise the account's email.
  */
-export async function deleteAccount(accessToken: string): Promise<boolean> {
+export async function deleteAccount(accessToken: string): Promise<false | { email?: string }> {
   const supabase = db();
   if (!supabase) throw new Error('Supabase is not configured');
   const { data, error } = await supabase.auth.getUser(accessToken);
   if (error || !data.user) return false;
   const { error: deleteError } = await supabase.auth.admin.deleteUser(data.user.id);
   if (deleteError) throw new Error(`Could not delete the account: ${deleteError.message}`);
-  return true;
+  return { email: data.user.email };
 }

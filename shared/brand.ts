@@ -40,9 +40,35 @@ export const CRISIS_LINES: CrisisLine[] = [
   { label: 'Mental Health Authority helpline', phone: '0800 678 678', note: 'Toll-free, confidential' },
   { label: 'National emergency', phone: '112' },
   { label: 'Ambulance', phone: '193' },
+  { label: 'Police', phone: '191' },
 ];
 
 export const FIND_A_HELPLINE = 'https://findahelpline.com';
 
 /** Turns "0800 678 678" into a tappable "tel:0800678678" link. */
 export const telHref = (phone: string) => `tel:${phone.replace(/\s+/g, '')}`;
+
+/**
+ * Legal and safeguarding details used by the safeguarding policy and terms of
+ * use (shared/policy.ts). TODO(launch): fill in the registered legal entity
+ * and a monitored safeguarding contact, and have the policy reviewed by a
+ * lawyer qualified in Ghana before launch.
+ */
+export const LEGAL = {
+  /** The registered legal name of the organisation that runs the service. */
+  operator: 'AnyAdvice',
+  /** Country whose laws govern the terms. */
+  jurisdiction: 'the Republic of Ghana',
+  /** A monitored inbox for safeguarding concerns and complaints. Empty = point people to the website. */
+  safeguardingEmail: '',
+  /** Shown on the policy; change when the text changes. */
+  policyVersion: '1.0',
+  policyEffective: '8 December 2026',
+  /** People must be at least this old to use the service on their own. */
+  minimumAge: 18,
+} as const;
+
+/** How to reach the safeguarding team, as text. */
+export const safeguardingContact = () => (LEGAL.safeguardingEmail
+  ? `email ${LEGAL.safeguardingEmail}`
+  : `use the contact details on ${BRAND.website.replace(/^https?:\/\//, '')}`);

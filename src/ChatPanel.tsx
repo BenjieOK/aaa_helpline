@@ -2,9 +2,13 @@
  * "Type instead": a text chat with Ayuda for people who can't or don't want to
  * talk out loud. Uses POST /api/chat. If crisis words are typed, the server
  * replies with fixed crisis contacts instead of the AI and the chat pauses.
+ * TODO(launch): decide with the clinical lead whether, and how, someone can
+ * resume after saying they are safe (see docs/TODO.md).
  */
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { COMPANION_NAME, CRISIS_LINES, FIND_A_HELPLINE, telHref } from '../shared/brand';
+import { PolicyLink } from './Policy';
+import { newActivityId, trackActivity } from './analytics';
 import { Icon, LogoBadge } from './ui';
 
 type Message = {
@@ -33,6 +37,8 @@ export function ChatPanel({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState('');
   const [crisisActive, setCrisisActive] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
+  // One usage record per chat, updated as it goes (no message content).
+  const chatRef = useRef({ id: newActivityId(), startedAt: Date.now(), risk: null as string | null });
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -56,7 +62,7 @@ export function ChatPanel({ onClose }: { onClose: () => void }) {
           messages: nextMessages.slice(-12).map(({ role, content: text }) => ({ role, content: text })),
         }),
       });
-      const result = await response.json() as { reply?: string; crisis?: boolean; error?: string };
+      const result = await response.json() as { reply?: string; crisis?: boolean; risk?: string; error?: string };
       if (!response.ok || !result.reply) {
         throw new Error(result.error || 'The reply could not be generated. Please try again.');
       }
@@ -66,6 +72,13 @@ export function ChatPanel({ onClose }: { onClose: () => void }) {
         content: result.reply!,
       }]);
       if (result.crisis) setCrisisActive(true);
+      if (result.risk) chatRef.current.risk ??= result.risk;
+      const chat = chatRef.current;
+      trackActivity({
+        kind: 'chat', id: chat.id, startedAt: chat.startedAt, risk: chat.risk,
+        durationSec: Math.round((Date.now() - chat.startedAt) / 1000),
+        turns: nextMessages.filter((m) => m.role === 'user').length,
+      });
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Something went wrong. Please try again.');
     } finally {
@@ -154,7 +167,7 @@ export function ChatPanel({ onClose }: { onClose: () => void }) {
               </button>
               <span className="compose-hint">Enter to send · Shift + Enter for a new line</span>
             </form>
-            <p className="chat-footnote">{COMPANION_NAME} is an AI wellbeing companion, not a therapist or emergency service.</p>
+            <p className="chat-footnote">{COMPANION_NAME} is an AI wellbeing companion, not a therapist or emergency service. By chatting you accept the <PolicyLink>Safeguarding policy & terms</PolicyLink>.</p>
           </>
         )}
       </section>

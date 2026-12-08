@@ -251,6 +251,23 @@ export function dailyAverages(entries: MoodEntry[], days = 7, now = new Date()):
   });
 }
 
+/**
+ * Days in a row with at least one check-in, counting back from today (or from
+ * yesterday, so the streak isn't lost before today's check-in). Local time.
+ */
+export function checkInStreak(entries: MoodEntry[], now = new Date()): number {
+  const key = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+  const days = new Set(entries.map((entry) => key(new Date(entry.at))));
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (!days.has(key(day))) day.setDate(day.getDate() - 1);
+  let streak = 0;
+  while (days.has(key(day))) {
+    streak += 1;
+    day.setDate(day.getDate() - 1);
+  }
+  return streak;
+}
+
 // ── Insights ───────────────────────────────────────────────────
 
 export type TimeOfDay = 'morning' | 'afternoon' | 'evening' | 'night';

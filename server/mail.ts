@@ -117,6 +117,8 @@ export type SessionEmailInput = {
   rateUrl: (score: number) => string;
   counsellors: Counsellor[];
   transcript: TranscriptLine[] | null;
+  /** Link to the safeguarding policy and terms of use, shown in the footer. */
+  policyUrl?: string;
 };
 
 function formatDuration(seconds: number): string {
@@ -189,6 +191,7 @@ export function buildSessionEmail(input: SessionEmailInput): { subject: string; 
     <p style="margin:16px 8px 0;font-size:11px;line-height:1.6;color:${MUTED};text-align:center">
       You asked for this email at the end of your session. ${BRAND.product} does not keep a copy of your conversation.
       ${COMPANION_NAME} is an AI companion, not a therapist or emergency service.
+      ${input.policyUrl ? `<br><a href="${escape(input.policyUrl)}" style="color:${MUTED}">Safeguarding policy and terms of use</a>` : ''}
     </p>
   </div></body></html>`;
 
@@ -208,6 +211,9 @@ export function buildSessionEmail(input: SessionEmailInput): { subject: string; 
     'Need someone right now?',
     ...CRISIS_LINES.map((line) => `${line.label}: ${line.phone}`),
     `Outside Ghana: ${FIND_A_HELPLINE}`,
+    '',
+    `${COMPANION_NAME} is an AI companion, not a therapist or emergency service.`,
+    ...(input.policyUrl ? [`Safeguarding policy and terms of use: ${input.policyUrl}`] : []),
   ].join('\n');
 
   return { subject, html, text };

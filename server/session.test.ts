@@ -81,6 +81,15 @@ test('session email escapes transcript text and includes rating links', () => {
   assert.match(email.text, /5 minutes/);
 });
 
+test('session email links the safeguarding policy when given', () => {
+  const base = { startedAt: new Date('2026-12-05T12:00:00Z'), durationSec: 60, rateUrl: () => 'https://example.test/rate', counsellors: [], transcript: [] };
+  const without = buildSessionEmail(base);
+  assert.doesNotMatch(without.html, /Safeguarding policy/);
+  const withPolicy = buildSessionEmail({ ...base, policyUrl: 'https://example.test/safeguarding' });
+  assert.match(withPolicy.html, /href="https:\/\/example\.test\/safeguarding"/);
+  assert.match(withPolicy.text, /Safeguarding policy and terms of use: https:\/\/example\.test\/safeguarding/);
+});
+
 test('Mailtrap is preferred over SMTP, and neither means the dev outbox', () => {
   const saved = { token: process.env.MAILTRAP_API_TOKEN, host: process.env.SMTP_HOST };
   try {

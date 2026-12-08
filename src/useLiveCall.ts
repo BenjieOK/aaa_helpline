@@ -11,14 +11,21 @@
  */
 import { GoogleGenAI, Modality, type FunctionCall, type LiveServerMessage, type Session } from '@google/genai';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isCrisisMessage } from '../server/safety';
+import { detectRisk, type RiskKind } from '../server/safety';
+import { newActivityId } from './analytics';
 import { BRAND, COMPANION_NAME } from '../shared/brand';
 import { matchCounsellors, nextOpening, type CounsellorMatch, type MatchRequest } from '../shared/counsellors';
 import { AudioPlayer, INPUT_MIME, MicCapture } from './audio';
+import { appendCaption, greetingNote, type Caption } from './liveText';
 
+export type { Caption } from './liveText';
 export type CallStatus = 'idle' | 'connecting' | 'live';
-export type Caption = { id: number; role: 'user' | 'assistant'; text: string };
 export type SessionSummary = {
+  /** Random id for analytics and feedback when there is no ticket. */
+  id: string;
+  topic?: string;
+  /** The most serious risk the keyword check heard, if any. */
+  risk: RiskKind | null;
   startedAt: number;
   durationSec: number;
   transcript: Caption[];
@@ -64,7 +71,11 @@ export function useLiveCall({ captureFrame }: Options) {
   const ticketRef = useRef<string | null>(null);
   const startedAtRef = useRef<number | null>(null);
   const captionsRef = useRef<Caption[]>([]);
+  /** Whether the last caption's turn is still open (false after Ayuda finishes or is interrupted). */
+  const turnOpenRef = useRef(false);
   const counsellorsRef = useRef<CounsellorMatch[]>([]);
+  const topicRef = useRef<string | undefined>(undefined);
+  const riskRef = useRef<RiskKind | null>(null);
   const captureRef = useRef(captureFrame);
   captureRef.current = captureFrame;
 
@@ -80,6 +91,9 @@ export function useLiveCall({ captureFrame }: Options) {
     const began = startedAtRef.current;
     if (began) {
       setSummary({
+        id: newActivityId(),
+        topic: topicRef.current,
+        risk: riskRef.current,
         startedAt: began,
         durationSec: Math.round((Date.now() - began) / 1000),
         transcript: captionsRef.current,
@@ -96,11 +110,9 @@ export function useLiveCall({ captureFrame }: Options) {
 
   const addCaption = useCallback((role: Caption['role'], text: string) => {
     if (!text) return;
-    const current = captionsRef.current;
-    const last = current.at(-1);
-    const next = last && last.role === role
-      ? [...current.slice(0, -1), { ...last, text: last.text + text }]
-      : [...current, { id: nextId.current++, role, text: text.trimStart() }].slice(-MAX_TRANSCRIPT);
+    const next = appendCaption(captionsRef.current, role, text, turnOpenRef.current, () => nextId.current++, MAX_TRANSCRIPT);
+    turnOpenRef.current = true;
+    if (next === captionsRef.current) return;
     captionsRef.current = next;
     setCaptions(next);
   }, []);
@@ -159,14 +171,25 @@ export function useLiveCall({ captureFrame }: Options) {
       addCaption('user', heard);
       // A safety net alongside the model's own instructions: show crisis
       // contacts on screen as soon as risk words are heard.
-      if (isCrisisMessage(userTurnRef.current)) setCrisis(true);
+      const risk = detectRisk(userTurnRef.current);
+      if (risk) {
+        riskRef.current ??= risk;
+        setCrisis(true);
+      }
     }
+
+    // The person's speech for this turn is complete: their next words start a new caption.
+    if (content?.inputTranscription?.finished) turnOpenRef.current = false;
 
     const said = content?.outputTranscription?.text;
     if (said) {
       userTurnRef.current = '';
       addCaption('assistant', said);
     }
+
+    // Ayuda finished or was interrupted: her next words start a new caption,
+    // so back-to-back turns don't pile into one long caption.
+    if (content?.turnComplete || content?.interrupted || content?.generationComplete) turnOpenRef.current = false;
 
     if (message.goAway) {
       setNotice('This session is reaching its time limit and will end soon. You are welcome to start a new one.');
@@ -178,8 +201,11 @@ export function useLiveCall({ captureFrame }: Options) {
     finish();
   }, [finish]);
 
-  /** `checkIn` is an optional one-line mood check-in to mention in the greeting (see mood.ts). */
-  const startCall = useCallback(async (checkIn?: string) => {
+  /**
+   * `checkIn` is an optional one-line mood check-in to mention in the greeting
+   * (see mood.ts); `topic` is a starter topic the person picked (see liveText.ts).
+   */
+  const startCall = useCallback(async ({ checkIn, topic }: { checkIn?: string; topic?: string } = {}) => {
     if (status !== 'idle') return;
     setError('');
     setNotice('');
@@ -188,8 +214,11 @@ export function useLiveCall({ captureFrame }: Options) {
     setSummary(null);
     setCrisis(false);
     captionsRef.current = [];
+    turnOpenRef.current = false;
     counsellorsRef.current = [];
     userTurnRef.current = '';
+    topicRef.current = topic;
+    riskRef.current = null;
     ticketRef.current = null;
     startedAtRef.current = null;
     endingRef.current = false;
@@ -243,11 +272,7 @@ export function useLiveCall({ captureFrame }: Options) {
       startedAtRef.current = now;
       setStartedAt(now);
       setStatus('live');
-      session.sendRealtimeInput({
-        text: checkIn
-          ? `(The caller has just connected. Just before this they logged a mood check-in in the app. ${checkIn}. Please greet them now, and gently mention their check-in.)`
-          : '(The caller has just connected. Please greet them now.)',
-      });
+      session.sendRealtimeInput({ text: greetingNote({ checkIn, topic }) });
     } catch (startError) {
       if (endingRef.current) return;
       endingRef.current = true;

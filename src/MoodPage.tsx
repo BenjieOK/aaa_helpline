@@ -21,7 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { BRAND, COMPANION_NAME } from '../shared/brand';
 import type { Counsellor } from '../shared/counsellors';
 import {
-  analyseMoods, dailyAverages, DEFAULT_MOOD_VALUE, describeForAyuda, FACE_SUGGESTIONS, FEELINGS_SHOWN, feelingsFor,
+  analyseMoods, checkInStreak, dailyAverages, DEFAULT_MOOD_VALUE, describeForAyuda, FACE_SUGGESTIONS, FEELINGS_SHOWN, feelingsFor,
   inPeriod, isSad, levelIndex, levelOf, MOOD_LEVELS, moodTint, moreCautious, needsSupport, PLACES, placeIcon,
   suggestedConcern, TIMES_OF_DAY, TRIGGERS, triggerIcon,
   type FaceRead, type MoodAnalysis, type MoodEntry, type MoodKind, type Pattern, type RecommendationKind,
@@ -29,6 +29,10 @@ import {
 import { minuteLabel, REMINDER_INTERVALS } from '../shared/reminders';
 import { useCloud, type Cloud } from './cloud';
 import { CounsellorProfile, DirectorySheet } from './Counsellors';
+import { PolicyLink } from './Policy';
+import { rememberEmail, trackActivity } from './analytics';
+import { FeedbackCard } from './Feedback';
+import { FloatingFaces, MoodFace } from './MoodFace';
 import { EXPRESSIONS } from './expression';
 import { loadMoodLog, saveMoodLog } from './moodLog';
 import { Orb } from './Orb';
@@ -64,10 +68,14 @@ function dayLabel(date: Date): string {
   return date.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
-/** A small CSS-only sphere in a check-in's colour, for lists and the week strip. */
-function MoodDot({ value, size = 34 }: { value: number; size?: number }) {
-  const tint = moodTint(value);
-  return <span className="mood-dot" aria-hidden="true" style={{ '--tint-a': tint.a, '--tint-b': tint.b, width: size, height: size } as CSSProperties} />;
+/** A greeting for the time of day. */
+function greeting(date: Date): string {
+  const hour = date.getHours();
+  if (hour < 5) return 'Still up?';
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  if (hour < 22) return 'Good evening';
+  return 'Winding down?';
 }
 
 /** Back / title / close row used inside the flow. */
@@ -137,6 +145,8 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
   const [now, setNow] = useState(() => new Date());
   const camera = useCamera();
   const faceRef = useRef<FaceRead | undefined>(undefined);
+  /** When this check-in was started, for how long it took (analytics). */
+  const flowStartRef = useRef<number | null>(null);
   const pulseRef = useRef(0);
   const mainRef = useRef<HTMLElement>(null);
 
@@ -174,6 +184,9 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
   }, []);
 
   useEffect(() => { mainRef.current?.scrollTo({ top: 0 }); }, [step]);
+  useEffect(() => { if (step === 'scale' && flowStartRef.current === null) flowStartRef.current = Date.now(); }, [step]);
+  // Someone signed in to back up check-ins: their later sessions can be seen together (policy section 9).
+  useEffect(() => { rememberEmail(cloud.user?.email); }, [cloud.user?.email]);
 
   // The camera is only for the scale step: turn it off when moving on.
   useEffect(() => { if (step !== 'scale') camera.stop(); }, [step]);
@@ -187,6 +200,8 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
   const feelingOptions = feelingsFor(value);
   const visibleFeelings = showAllFeelings ? feelingOptions : feelingOptions.slice(0, FEELINGS_SHOWN);
   const week = useMemo(() => dailyAverages(log), [log]);
+  const streak = useMemo(() => checkInStreak(log, now), [log, now]);
+  const todayCount = log.filter((entry) => new Date(entry.at).toDateString() === now.toDateString()).length;
 
   // Moving the slider sends a small ripple through the sphere.
   const getLevel = () => {
@@ -203,6 +218,7 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
     setNote('');
     setShowAllFeelings(false);
     faceRef.current = undefined;
+    flowStartRef.current = null;
   };
 
   const changeValue = (next: number) => {
@@ -210,6 +226,12 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
     if (feelingsFor(next) !== feelingsFor(value)) setFeelings([]);
     pulseRef.current = Math.min(0.55, pulseRef.current + 0.12);
     setValue(next);
+  };
+
+  /** Starts a check-in from a tapped face, at that face's level. */
+  const startAt = (next: number) => {
+    changeValue(next);
+    setStep('scale');
   };
 
   /** Moves the slider to where the face reading suggests and pre-selects a matching feeling. */
@@ -237,6 +259,13 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
     };
     applyLog([entry, ...log]);
     cloud.pushEntry(entry);
+    const began = flowStartRef.current ?? Date.now();
+    // Usage record: the level and categories only, never the note.
+    trackActivity({
+      kind: 'mood', id: entry.id, startedAt: began, durationSec: Math.round((Date.now() - began) / 1000),
+      moodValue: entry.value, moodKind: entry.kind, triggers: entry.triggers, place: entry.place, feelings: entry.feelings.length, face: entry.face,
+    });
+    flowStartRef.current = null;
     setSaved(entry);
     setStep('done');
   };
@@ -309,30 +338,32 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
 
         {step === 'start' && (
           <section className="mood-card">
-            <div className="mood-bloom" aria-hidden="true">
-              {MOOD_LEVELS.map((item, i) => (
-                <MoodDot key={item.label} value={i / (MOOD_LEVELS.length - 1)} size={[30, 46, 24, 64, 38, 52, 28, 42][i]} />
-              ))}
+            <div className="mood-hello">
+              <span>{greeting(now)}</span>
+              {streak > 1 && <span className="mood-streak"><Icon>local_fire_department</Icon>{streak}-day streak</span>}
+              {streak <= 1 && todayCount > 0 && <span className="mood-streak is-today"><Icon>check_circle</Icon>Checked in today</span>}
             </div>
-            <h2 className="mood-title">Log an emotion or mood</h2>
-            <div className="mood-options" role="radiogroup" aria-label="What would you like to log?">
+            <h2 className="mood-title">{kind === 'emotion' ? 'How are you feeling right now?' : 'How has today felt overall?'}</h2>
+            <div className="mood-kind-switch" role="radiogroup" aria-label="What would you like to log?">
               {(['emotion', 'mood'] as MoodKind[]).map((option) => (
                 <button
                   key={option}
                   type="button"
                   role="radio"
                   aria-checked={kind === option}
-                  className={`mood-option ${kind === option ? 'is-on' : ''}`}
+                  className={kind === option ? 'is-on' : ''}
                   onClick={() => setKind(option)}
                 >
-                  <span className="mood-option-kind"><Icon>{KIND_COPY[option].icon}</Icon>{KIND_COPY[option].title}</span>
-                  <strong>{KIND_COPY[option].detail}</strong>
-                  {option === 'emotion' && <span className="mood-option-time">{timeLabel(now)}</span>}
-                  {kind === option && <span className="mood-check"><Icon>check</Icon></span>}
+                  <strong><Icon>{KIND_COPY[option].icon}</Icon>{option === 'emotion' ? 'Right now' : 'Today overall'}</strong>
+                  <small>{KIND_COPY[option].title}{option === 'emotion' ? ` · ${timeLabel(now)}` : ''}</small>
                 </button>
               ))}
             </div>
-            <button type="button" className="call-button mood-next" onClick={() => setStep('scale')}>Next</button>
+            <FloatingFaces onPick={startAt} label={(i) => `${MOOD_LEVELS[i].label}. Start a check-in here`} />
+            <p className="face-hint">Tap the face that feels closest. You can fine-tune it next.</p>
+            <button type="button" className="sheet-secondary mood-slider-start" onClick={() => setStep('scale')}>
+              <Icon>tune</Icon> Not sure? Use the slider
+            </button>
 
             {!reminders.enabled && (
               <button type="button" className="mood-reminder-cta" onClick={() => setSheet('reminders')}>
@@ -351,7 +382,7 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
             <FlowNav title={KIND_COPY[kind].title} onBack={() => setStep('start')} onClose={resetFlow} />
             <h2 className="mood-prompt">{KIND_COPY[kind].prompt}</h2>
             <Orb mode="listening" dark={dark} getLevel={getLevel} tint={tint} className="orb-mood" />
-            <p className="mood-level" aria-live="polite">{level.label}</p>
+            <p className="mood-level" aria-live="polite"><MoodFace value={value} size={42} />{level.label}</p>
             <div className="mood-slider">
               <input
                 type="range"
@@ -363,7 +394,7 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
                 aria-label="How you feel, from depressed to excited"
                 aria-valuetext={level.label}
               />
-              <div className="mood-slider-ends"><span>Depressed</span><span>Excited</span></div>
+              <div className="mood-slider-ends"><span><MoodFace value={0} size={22} />Depressed</span><span>Excited<MoodFace value={1} size={22} /></span></div>
             </div>
             <FaceReader camera={camera} face={face} onUse={useFace} />
             <button type="button" className="call-button mood-next" onClick={() => setStep('feelings')}>Next</button>
@@ -375,7 +406,7 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
             <FlowNav onBack={() => setStep('scale')} onClose={resetFlow} />
             <div className="mood-mini">
               <Orb mode="listening" dark={dark} getLevel={getLevel} tint={tint} className="orb-mini" />
-              <p className="mood-level">{level.label}</p>
+              <p className="mood-level"><MoodFace value={value} size={32} />{level.label}</p>
             </div>
             <h2 className="mood-question">What best describes this feeling?</h2>
             <p className="mood-hint">Choose as many as fit.</p>
@@ -396,7 +427,7 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
             <FlowNav onBack={() => setStep('feelings')} onClose={resetFlow} />
             <div className="mood-mini">
               <Orb mode="listening" dark={dark} getLevel={getLevel} tint={tint} className="orb-mini" />
-              <p className="mood-level">{level.label}</p>
+              <p className="mood-level"><MoodFace value={value} size={32} />{level.label}</p>
               {feelings.length > 0 && <p className="mood-sub">{feelings.join(', ')}</p>}
             </div>
             <h2 className="mood-question">What's behind this?</h2>
@@ -449,6 +480,14 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
               onCrisis={() => setSheet('crisis')}
             />
 
+            <FeedbackCard
+              key={saved.id}
+              kind="mood"
+              id={saved.id}
+              title="How was this check-in?"
+              prompt="Rate the check-in and tell us what would make it better."
+            />
+
             <div className="mood-done-links">
               <button type="button" className="sheet-secondary" onClick={() => { resetFlow(); setSaved(null); }}>
                 <Icon>history</Icon> See all check-ins
@@ -473,7 +512,10 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
         )}
       </main>
 
-      <p className="voice-footnote">{cloud.user ? 'Check-ins are saved on this device and backed up to your account (private notes stay here).' : 'Check-ins are saved only on this device.'} {COMPANION_NAME} is an AI companion, not a therapist or emergency service.</p>
+      <p className="voice-footnote">
+        <span className="hide-phone">{cloud.user ? 'Check-ins are saved on this device and backed up to your account (private notes stay here).' : 'Check-ins and notes stay on this device; we keep only a simple usage record.'} </span>
+        {COMPANION_NAME} is an AI companion, not a therapist or emergency service. <PolicyLink />
+      </p>
 
       {sheet === 'crisis' && (
         <Sheet title="You deserve support right now" icon="support" tone="crisis" onClose={() => setSheet(null)}>
@@ -607,7 +649,7 @@ function MoodHistory({ log, week, backedUp, onRemove, onClear, onInsights }: {
       <ol className="mood-week" aria-label="The last seven days">
         {week.map(({ date, value }) => (
           <li key={date.toISOString()}>
-            {value === null ? <span className="mood-dot is-empty" aria-hidden="true" /> : <MoodDot value={value} size={30} />}
+            {value === null ? <span className="mood-dot is-empty" aria-hidden="true" /> : <MoodFace value={value} size={30} />}
             <span aria-hidden="true">{date.toLocaleDateString([], { weekday: 'narrow' })}</span>
             <span className="sr-only">{date.toLocaleDateString([], { weekday: 'long' })}: {value === null ? 'no check-in' : levelOf(value).label}</span>
           </li>
@@ -619,7 +661,7 @@ function MoodHistory({ log, week, backedUp, onRemove, onClear, onInsights }: {
           const at = new Date(entry.at);
           return (
             <li key={entry.id}>
-              <MoodDot value={entry.value} />
+              <MoodFace value={entry.value} />
               <div>
                 <strong>{levelOf(entry.value).label}</strong>
                 <span className="mood-list-meta">{KIND_COPY[entry.kind].title} · {dayLabel(at)}, {timeLabel(at)}{entry.place ? ` · ${entry.place}` : ''}</span>
@@ -641,7 +683,7 @@ function MoodHistory({ log, week, backedUp, onRemove, onClear, onInsights }: {
       </div>
       <p className="mood-small"><Icon>lock</Icon> {backedUp
         ? 'Backed up to your account. Only you can see it. Private notes stay on this device.'
-        : `Saved only in this browser. Nothing is sent to ${BRAND.org} unless you ask for an AI summary.`}</p>
+        : `Saved only in this browser, and your notes never leave it. ${BRAND.org} gets only a basic usage record: your mood, the time and the tags you picked.`}</p>
     </section>
   );
 }
@@ -664,7 +706,7 @@ function PatternRows({ rows, label }: { rows: (Pattern & { icon: string; sub?: s
         <li key={row.label}>
           <span className="insight-row-icon"><Icon>{row.icon}</Icon></span>
           <span className="insight-row-name">{row.label}{row.sub && <small>{row.sub}</small>}</span>
-          <span className="insight-row-mood"><MoodDot value={row.average} size={20} />{levelOf(row.average).label}</span>
+          <span className="insight-row-mood"><MoodFace value={row.average} size={20} />{levelOf(row.average).label}</span>
           <span className="insight-row-count">{row.count}×</span>
           {rows.length > 1 && row === best && <span className="insight-flag is-best">Happiest</span>}
           {rows.length > 1 && row === worst && worst !== best && <span className="insight-flag is-worst">Hardest</span>}
@@ -737,7 +779,7 @@ function Insights({ log, onBack, onTalk, onDirectory, onCrisis }: {
       ) : (
         <>
           <div className="insight-overview">
-            <MoodDot value={analysis.average} size={64} />
+            <MoodFace value={analysis.average} size={64} />
             <div>
               <span className="insight-kicker">Mostly</span>
               <strong>{levelOf(analysis.average).label}</strong>

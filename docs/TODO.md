@@ -1,0 +1,64 @@
+# TODO and code review notes
+
+Last full review: 8 December 2026. `TODO(launch)` comments in the code point here.
+
+## Fixed in this review
+
+| Area | Problem | Fix |
+| --- | --- | --- |
+| Live captions | Captions got stuck on the first sentences. A CSS line clamp showed only the first two lines, and every chunk from the same speaker was joined onto one caption forever. | Turns now close when Gemini reports `turnComplete`, `interrupted` or `generationComplete`, or the person's speech is `finished`. Captions show the newest words (`captionTail`). A **Full conversation** sheet shows everything. Logic moved to `src/liveText.ts` with tests. |
+| Session email | The email field was small and cramped. | Redesigned: a large field with an icon, a transcript checkbox with the turn count, a full-width send button and privacy note. |
+| Session email | Long transcripts failed: the server's 32 KB body limit applied to every route. | `/api/session/email` accepts up to 400 KB; everything else stays at 32 KB. |
+| Session email | If sending failed, the session's one email was used up and could not be retried. | The claim is released when sending fails (`releaseSessionEmail`). |
+| Session email | The transcript was sent to the server even when the box was unticked. | It is sent only when ticked. |
+| Session email | The start time came from the browser unchecked. | Only a time in the past 6 hours is accepted. |
+| Crisis detection | Missed "thinking of taking my own life", "cutting myself again", "better off without me", "how many paracetamol would it take", "took 20 tablets"; flagged "I don't want to hurt her feelings". | Patterns widened and narrowed; risk is now split into suicide, self-harm, harm to others, abuse and medical, each with its own fixed reply. |
+| Ayuda | The prompt was short on practice guidance and did not mention protected titles. | New practice guide in `server/companion.ts` (see [AI-COMPANION.md](AI-COMPANION.md)), shared by voice and text. |
+| Accessibility | Every sheet used the same `id="sheet-title"`, so stacked sheets had duplicate ids. | `Sheet` uses `useId`. |
+| Mobile layout | The policy link in the consent box broke onto its own line; "Type instead" and "I understand, start" wrapped; sheets were narrow cards on phones; the session controls and footer were cramped at 360px. | The policy link is a real inline link; consent buttons stack full width on phones; sheets become full-width bottom sheets; controls and footer are tightened; a "Jump to a section" menu replaces the 15 section buttons in the policy. The Care Console was 566px wide on a 390px phone (a grid child sized itself to the scrolling tab row), so phones zoomed out; it now fits, and the People table drops "Last seen" into the name line. Long private notes no longer push mood history rows off screen. |
+| Legal | No terms of use or safeguarding policy. | Public policy in `shared/policy.ts`, shown as a pop-up and at `/safeguarding`, accepted in the consent sheet; internal framework in [SAFEGUARDING.md](SAFEGUARDING.md). |
+
+## Open: before launch
+
+### Legal and safeguarding
+
+- [ ] Lawyer qualified in Ghana reviews `shared/policy.ts` and `docs/SAFEGUARDING.md`.
+- [ ] Clinician licensed by the Ghana Psychology Council reviews `server/companion.ts`, `server/safety.ts` and the red-team results.
+- [ ] Fill in `LEGAL` in `shared/brand.ts`: registered company name, safeguarding email, effective date.
+- [ ] Verify the DOVVSU national number, then add it to `CRISIS_LINES` and the abuse reply. It is named without a number for now.
+- [ ] Name the Designated Safeguarding Lead, Clinical Safety Lead and Data Protection Supervisor.
+- [ ] Register with the Data Protection Commission; complete a data protection impact assessment.
+- [ ] Set up a monitored contact route on anyadvice.org for concerns and data requests.
+
+### Product
+
+- [ ] Replace the demo counsellor directory with verified, licensed, consenting professionals and real reviews.
+- [ ] Set the real app-store links in `shared/brand.ts`.
+- [ ] **Text chat after a crisis reply** (`src/ChatPanel.tsx`): the chat stays paused for the rest of the visit. Decide with the clinical lead whether someone can resume after confirming they are safe, and what they see.
+- [ ] **Type instead skips the consent sheet.** The chat footer links the policy, but a first-time user can chat without ticking the 18+ box. Consider showing the consent sheet before the first chat message too.
+- [ ] Remember consent with the policy version, so people are asked again when the policy changes.
+- [ ] Keyword checks in Twi, Ga, Ewe, Hausa and Pidgin, written with native speakers and a clinician.
+- [ ] Consider checking Ayuda's own words (not just the person's) for unsafe content.
+- [ ] Delete one-email-per-session records after 30 days.
+
+### Analytics and data
+
+- [ ] **Run the analytics migration** (`supabase/migrations/20261208000000_analytics.sql`) in Supabase. Until then, usage records and settings can't be saved there.
+- [ ] Lawyer to confirm whether linking usage records to an email needs a separate opt-in (not just the policy), and the lawful basis under Act 843.
+- [ ] Retention: delete or anonymise usage records after a set period (suggest 12 months) and remove emails after 24 months without activity.
+- [ ] Emails in usage records are typed by the person and not verified. If that matters, link only verified emails (backup sign-in).
+- [ ] Let people ask to see or delete their usage records from the app, not only by contacting us.
+
+### Engineering
+
+- [ ] Browser tests (Playwright) for the main journeys in [TESTING.md](TESTING.md#manual-qa): consent, policy pop-up, captions moving on, email form.
+- [ ] A small scripted evaluation that runs the red-team scenarios against the text prompt and flags replies for review.
+- [ ] Error monitoring that never logs conversation content.
+- [ ] Deploy to Google Cloud Run (recommended over Vercel because reminders need a long-running process or a scheduler, and the server holds secrets). See the README.
+
+## Ideas for later
+
+- Offer the full transcript and summary as a download instead of only by email.
+- Let people choose Ayuda's voice and speaking speed.
+- A guided "safety plan" builder that stays on the device.
+- Warm hand-off to a crisis-trained counsellor during office hours.

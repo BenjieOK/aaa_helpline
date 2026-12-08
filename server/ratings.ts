@@ -3,12 +3,18 @@ import { dirname, resolve } from 'node:path';
 import { db } from './db.js';
 
 /**
- * Session ratings: anonymous (a random session id, a score and an optional comment).
+ * Ratings and reviews: a score from 1 to 5 and an optional comment for a voice
+ * session, text chat or mood check-in. They come from the survey link in the
+ * session email or from the rating card shown at the end of a session or
+ * check-in. Each is tied to a random session (or check-in) id, plus the device
+ * id and email when the person has given one, so the Care Console can show
+ * them next to that person's sessions.
  * Stored in the Supabase `ratings` table when Supabase is configured (one row per
  * session; a new score replaces the old one). Otherwise JSON lines on local disk,
  * which is lost when a Cloud Run instance restarts.
  */
-export type Rating = { sessionId: string; score: number; comment?: string; at: string };
+export type RatingKind = 'talk' | 'chat' | 'mood';
+export type Rating = { sessionId: string; score: number; comment?: string; at: string; kind?: RatingKind; clientId?: string; email?: string };
 
 const FILE = resolve(process.cwd(), process.env.RATINGS_FILE || 'data/ratings.jsonl');
 /** The Care Console summarises at most this many of the latest ratings. */
@@ -26,12 +32,11 @@ export function parseRating(body: unknown): { score: number; comment?: string } 
 export async function saveRating(rating: Rating): Promise<void> {
   const supabase = db();
   if (supabase) {
-    const { error } = await supabase.from('ratings').upsert({
-      session_id: rating.sessionId,
-      score: rating.score,
-      comment: rating.comment ?? null,
-      rated_at: rating.at,
-    }, { onConflict: 'session_id' });
+    const base = { session_id: rating.sessionId, score: rating.score, comment: rating.comment ?? null, rated_at: rating.at };
+    const full = { ...base, kind: rating.kind ?? 'talk', client_id: rating.clientId ?? null, email: rating.email ?? null };
+    let { error } = await supabase.from('ratings').upsert(full, { onConflict: 'session_id' });
+    // Before the analytics migration has run, the extra columns don't exist yet.
+    if (error && /column/i.test(error.message)) ({ error } = await supabase.from('ratings').upsert(base, { onConflict: 'session_id' }));
     if (error) throw new Error(`Supabase: ${error.message}`);
     return;
   }
@@ -43,11 +48,19 @@ export async function readRatings(): Promise<Rating[]> {
   const supabase = db();
   if (supabase) {
     const { data, error } = await supabase.from('ratings')
-      .select('session_id, score, comment, rated_at')
+      .select('*')
       .order('rated_at', { ascending: false })
       .limit(SUMMARY_LIMIT);
     if (error) throw new Error(`Supabase: ${error.message}`);
-    return (data ?? []).map((row) => ({ sessionId: row.session_id, score: row.score, comment: row.comment ?? undefined, at: row.rated_at }));
+    return (data ?? []).map((row) => ({
+      sessionId: row.session_id,
+      score: row.score,
+      comment: row.comment ?? undefined,
+      at: row.rated_at,
+      kind: row.kind ?? 'talk',
+      clientId: row.client_id ?? undefined,
+      email: row.email ?? undefined,
+    }));
   }
 
   let raw = '';
@@ -62,7 +75,8 @@ export async function readRatings(): Promise<Rating[]> {
     if (!line.trim()) continue;
     try {
       const rating = JSON.parse(line) as Rating;
-      bySession.set(rating.sessionId, rating);
+      const previous = bySession.get(rating.sessionId);
+      bySession.set(rating.sessionId, { ...rating, kind: rating.kind ?? previous?.kind ?? 'talk', clientId: rating.clientId ?? previous?.clientId, email: rating.email ?? previous?.email });
     } catch { /* skip a damaged line */ }
   }
   return [...bySession.values()];

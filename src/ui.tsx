@@ -1,5 +1,5 @@
 /** Small shared UI pieces: icons, the AAA logo, crisis contacts, the Talk / Mood check-in tabs, theme toggle and the Sheet dialog. */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { BRAND, COMPANION_NAME, CRISIS_LINES, FIND_A_HELPLINE, telHref } from '../shared/brand';
 
 export function Icon({ children }: { children: string }) {
@@ -71,6 +71,7 @@ export function Sheet({ title, icon, onClose, children, tone, wide }: {
   wide?: boolean;
 }) {
   const scrimRef = useRef<HTMLDivElement>(null);
+  const titleId = `sheet-${useId().replace(/[^\w-]/g, '')}`;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       // Only the top-most sheet closes, so Escape on a profile doesn't also close the directory under it.
@@ -83,10 +84,10 @@ export function Sheet({ title, icon, onClose, children, tone, wide }: {
 
   return (
     <div ref={scrimRef} className="sheet-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className={`sheet ${tone === 'crisis' ? 'sheet-crisis' : ''} ${wide ? 'sheet-wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <section className={`sheet ${tone === 'crisis' ? 'sheet-crisis' : ''} ${wide ? 'sheet-wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <header className="sheet-header">
           <span className="sheet-icon"><Icon>{icon}</Icon></span>
-          <h2 id="sheet-title">{title}</h2>
+          <h2 id={titleId}>{title}</h2>
           <button type="button" className="glass-button small" onClick={onClose} aria-label="Close"><Icon>close</Icon></button>
         </header>
         {children}

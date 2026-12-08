@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  analyseMoods, dailyAverages, describeForAyuda, feelingsFor, levelOf, levelValue, moodTint, moreCautious, needsSupport,
+  analyseMoods, checkInStreak, dailyAverages, describeForAyuda, feelingsFor, levelOf, levelValue, moodTint, moreCautious, needsSupport,
   sanitizeEntry, suggestedConcern, type MoodEntry,
 } from '../shared/mood.js';
 import { nextReminderAt, parseSchedule } from '../shared/reminders.js';
@@ -108,4 +108,13 @@ test('reminders repeat inside the waking window and skip the night', () => {
   // UTC+1: 20:00 local is 19:00 UTC.
   assert.equal(nextReminderAt(daily, at('2026-12-06T10:00:00Z')), at('2026-12-06T19:00:00Z'));
   assert.equal(parseSchedule({ everyMinutes: 7, fromMinute: 0, toMinute: 60, tzOffset: 0 }), null);
+});
+
+test('the check-in streak counts days in a row, and survives until today is logged', () => {
+  const now = new Date(2026, 11, 8, 9, 0);
+  const on = (day: number, hour = 10) => entry({ at: new Date(2026, 11, day, hour).toISOString() });
+  assert.equal(checkInStreak([], now), 0);
+  assert.equal(checkInStreak([on(7), on(6), on(6, 20), on(5)], now), 3, 'not logged today yet');
+  assert.equal(checkInStreak([on(8, 8), on(7), on(5)], now), 2, 'a missed day breaks it');
+  assert.equal(checkInStreak([on(4)], now), 0);
 });

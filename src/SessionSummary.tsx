@@ -1,14 +1,18 @@
 /**
  * The "Session ended" sheet: duration, expression mix (if the camera was on),
  * the counsellors Ayuda suggested, the transcript, and the form to email the
- * session (rating survey + optional transcript) to the person.
+ * session (rating survey + optional transcript) to the person, and a card to
+ * rate and review the session.
  */
 import { useState, type FormEvent } from 'react';
 import { COMPANION_NAME } from '../shared/brand';
 import type { Counsellor } from '../shared/counsellors';
 import { AppCta, CounsellorCard } from './Counsellors';
+import { PolicyLink } from './Policy';
 import { EXPRESSIONS, type Expression } from './expression';
 import { Icon } from './ui';
+import { rememberEmail, talkActivity, trackActivity } from './analytics';
+import { FeedbackCard } from './Feedback';
 import type { SessionSummary as Summary } from './useLiveCall';
 
 function duration(seconds: number) {
@@ -45,7 +49,8 @@ export function SessionSummary({ summary, expressions, onClose, onOpenCounsellor
           ticket: summary.ticket,
           email,
           includeTranscript,
-          transcript: summary.transcript.map(({ role, text }) => ({ role, text })),
+          // The transcript only leaves the browser when the person asks for it.
+          transcript: includeTranscript ? summary.transcript.map(({ role, text }) => ({ role, text })) : [],
           counsellorIds: summary.counsellors.map((c) => c.id),
           durationSec: summary.durationSec,
           startedAt: summary.startedAt,
@@ -55,6 +60,9 @@ export function SessionSummary({ summary, expressions, onClose, onOpenCounsellor
       if (!response.ok) throw new Error(result.error || 'The email could not be sent.');
       setDelivery(result.delivery ?? 'sent');
       setState('sent');
+      // Link this and later sessions to the address they gave (see the policy, section 9).
+      rememberEmail(email);
+      trackActivity(talkActivity(summary, expressions !== null));
     } catch (sendError) {
       setError(sendError instanceof Error ? sendError.message : 'The email could not be sent.');
       setState('idle');
@@ -121,6 +129,16 @@ export function SessionSummary({ summary, expressions, onClose, onOpenCounsellor
           </div>
         )}
 
+        <div className="summary-block">
+          <FeedbackCard
+            kind="talk"
+            id={summary.id}
+            ticket={summary.ticket}
+            title={`How was your session with ${COMPANION_NAME}?`}
+            prompt="Your rating and review help us improve."
+          />
+        </div>
+
         <div className="summary-block email-block">
           {state === 'sent' ? (
             <div className="email-sent" role="status">
@@ -135,32 +153,47 @@ export function SessionSummary({ summary, expressions, onClose, onOpenCounsellor
               </div>
             </div>
           ) : summary.ticket ? (
-            <form onSubmit={send}>
-              <h3 className="sheet-subhead">Get your session by email</h3>
-              <p className="fine-print">We'll email a short survey to rate {COMPANION_NAME}, plus anything you choose below. We don't keep a copy of your conversation or your address.</p>
-              <label className="sr-only" htmlFor="summary-email">Email address</label>
-              <div className="email-row">
-                <input
-                  id="summary-email"
-                  type="email"
-                  autoComplete="email"
-                  placeholder="you@example.com"
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  required
-                  maxLength={254}
-                />
-                <button type="submit" className="call-button" disabled={state === 'sending' || !email}>
-                  {state === 'sending' ? 'Sending…' : <><Icon>send</Icon> Send</>}
-                </button>
+            <form className="email-form" onSubmit={send}>
+              <div className="email-form-head">
+                <span className="email-form-icon"><Icon>forward_to_inbox</Icon></span>
+                <div>
+                  <h3>Get your session by email</h3>
+                  <p>A short survey to rate {COMPANION_NAME}{summary.counsellors.length ? ', the counsellors suggested' : ''}{summary.transcript.length ? ', and the transcript if you like' : ''}.</p>
+                </div>
               </div>
+              <label className="email-field" htmlFor="summary-email">
+                <span>Email address</span>
+                <span className="email-input">
+                  <Icon>mail</Icon>
+                  <input
+                    id="summary-email"
+                    type="email"
+                    inputMode="email"
+                    autoComplete="email"
+                    placeholder="you@example.com"
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                    required
+                    maxLength={254}
+                    aria-invalid={error ? true : undefined}
+                    aria-describedby={error ? 'summary-email-error' : 'summary-email-note'}
+                  />
+                </span>
+              </label>
               {summary.transcript.length > 0 && (
-                <label className="check-row">
+                <label className="check-row email-check">
                   <input type="checkbox" checked={includeTranscript} onChange={(event) => setIncludeTranscript(event.target.checked)} />
-                  <span>Include the transcript of our conversation</span>
+                  <span>
+                    <strong>Include the transcript</strong>
+                    <small>Everything you and {COMPANION_NAME} said ({summary.transcript.length} {summary.transcript.length === 1 ? 'turn' : 'turns'}). Leave this off if others can read your email.</small>
+                  </span>
                 </label>
               )}
-              {error && <p className="form-error" role="alert">{error}</p>}
+              {error && <p className="form-error" id="summary-email-error" role="alert">{error}</p>}
+              <button type="submit" className="call-button email-send" disabled={state === 'sending' || !email}>
+                {state === 'sending' ? 'Sending…' : <><Icon>send</Icon> Email me my session</>}
+              </button>
+              <p className="fine-print" id="summary-email-note"><Icon>lock</Icon> Sent once. We don't keep your conversation. Your address is linked to your session history so we can improve the service (<PolicyLink>see the policy</PolicyLink>).</p>
             </form>
           ) : (
             <p className="fine-print">Email isn't available for this session.</p>

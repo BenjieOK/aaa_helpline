@@ -12,15 +12,23 @@
  * (camera + on-device expression reading). The Talk / Mood check-in tabs sit
  * above the name pill. A check-in passed from the Mood tab is shown under the
  * sphere and mentioned in Ayuda's greeting when the session starts.
+ *
+ * Before a session: a short welcome, starter topics (tapping one starts the
+ * session with that topic) and three reassurances. During a session: the
+ * latest words of the last two turns as captions, and "Full conversation" to
+ * scroll back through everything said so far.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { captionTail, TOPICS, type Caption } from './liveText';
 import { BRAND, COMPANION_NAME } from '../shared/brand';
 import { ChatPanel } from './ChatPanel';
 import type { Counsellor } from '../shared/counsellors';
 import { CounsellorPanel, CounsellorProfile, DirectorySheet } from './Counsellors';
 import { EXPRESSIONS, type Expression } from './expression';
 import { Orb, type OrbMode } from './Orb';
+import { PolicyLink } from './Policy';
 import { SessionSummary } from './SessionSummary';
+import { talkActivity, trackActivity } from './analytics';
 import { CrisisContacts, Icon, LogoBadge, Sheet } from './ui';
 import { useCamera } from './useCamera';
 import { useLiveCall } from './useLiveCall';
@@ -60,6 +68,31 @@ function CameraTile({ camera, live }: { camera: ReturnType<typeof useCamera>; li
   );
 }
 
+/** The full conversation, newest at the bottom; follows new lines unless the person has scrolled up. */
+function Transcript({ captions }: { captions: Caption[] }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const pinnedRef = useRef(true);
+  useEffect(() => {
+    const box = boxRef.current;
+    if (box && pinnedRef.current) box.scrollTop = box.scrollHeight;
+  }, [captions]);
+  return (
+    <div
+      ref={boxRef}
+      className="transcript live-transcript"
+      aria-live="polite"
+      onScroll={(event) => {
+        const box = event.currentTarget;
+        pinnedRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+      }}
+    >
+      {captions.map((line) => (
+        <p key={line.id} className={`is-${line.role}`}><strong>{line.role === 'assistant' ? COMPANION_NAME : 'You'}</strong>{line.text}</p>
+      ))}
+    </div>
+  );
+}
+
 /** A check-in the person chose to talk about: a description for Ayuda and a label to show. */
 export type PendingCheckIn = { context: string; label: string };
 
@@ -80,7 +113,10 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
   const camera = useCamera();
   const call = useLiveCall({ captureFrame: camera.captureFrame });
   const toggleTheme = onToggleTheme;
-  const [sheet, setSheet] = useState<'consent' | 'info' | null>(null);
+  const [sheet, setSheet] = useState<'consent' | 'info' | 'transcript' | null>(null);
+  /** A starter topic picked before consent was given, to start with once they agree. */
+  const [pendingTopic, setPendingTopic] = useState<string | undefined>();
+  const [agreed, setAgreed] = useState(false);
   const [typing, setTyping] = useState(false);
   const [showCaptions, setShowCaptions] = useState(true);
   const [panelOpen, setPanelOpen] = useState(false);
@@ -96,7 +132,7 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
       : call.speaking ? 'speaking' : 'listening';
 
   const statusLabel = call.status === 'connecting' ? 'Connecting…'
-    : !live ? 'Disconnected'
+    : !live ? 'Ready when you are'
       : call.speaking ? `${COMPANION_NAME} is speaking`
         : call.muted ? 'Microphone muted' : 'Listening';
 
@@ -108,36 +144,42 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
   // When a session ends, keep the expression mix for the summary, then turn the camera off.
   useEffect(() => {
     if (!call.summary) return;
+    trackActivity(talkActivity(call.summary, cameraUsedRef.current));
     setExpressionSummary(cameraUsedRef.current ? camera.expressionSummary() : null);
     cameraUsedRef.current = false;
     camera.stop();
     setPanelOpen(false);
   }, [call.summary]);
 
-  const requestCall = () => {
+  const requestCall = (topic?: string) => {
     let agreed = false;
     try { agreed = sessionStorage.getItem(CONSENT_KEY) === 'yes'; } catch { /* private mode */ }
-    if (agreed) start();
-    else setSheet('consent');
+    if (agreed) start(topic);
+    else {
+      setPendingTopic(topic);
+      setSheet('consent');
+    }
   };
 
-  // Starts the session, passing along a check-in the person chose to talk about.
-  const start = () => {
-    void call.startCall(checkIn?.context);
+  // Starts the session, passing along a check-in or topic the person chose.
+  const start = (topic?: string) => {
+    void call.startCall({ checkIn: checkIn?.context, topic });
     if (checkIn) onClearCheckIn();
   };
 
   const acceptConsent = () => {
     try { sessionStorage.setItem(CONSENT_KEY, 'yes'); } catch { /* private mode */ }
     setSheet(null);
-    start();
+    start(pendingTopic);
+    setPendingTopic(undefined);
   };
 
   const lastTwo = call.captions.slice(-2);
+  const idle = call.status === 'idle';
   const message = call.error || call.notice || camera.error;
 
   return (
-    <div className="voice-page" hidden={hidden}>
+    <div className={`voice-page ${idle ? 'is-idle' : ''}`} hidden={hidden}>
       <div className="voice-backdrop" aria-hidden="true" />
 
       <header className="voice-top">
@@ -185,7 +227,9 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
         <Orb mode={mode} dark={dark} getLevel={call.getLevel} />
 
         <div className="voice-status" role="status" aria-live="polite">
-          <span className={`status-chip status-${mode} ${call.muted && live ? 'is-muted' : ''}`}>{statusLabel}</span>
+          {idle ? <span className="sr-only">{statusLabel}</span> : (
+            <span className={`status-chip status-${mode} ${call.muted && live ? 'is-muted' : ''}`}>{statusLabel}</span>
+          )}
         </div>
 
         <div className="captions" aria-live="off">
@@ -196,14 +240,32 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
               <button type="button" onClick={onClearCheckIn} aria-label="Don't share my check-in"><Icon>close</Icon></button>
             </p>
           )}
-          {!live && call.status === 'idle' && !message && !checkIn && (
-            <p className="caption-hint">A quiet space to talk things through. Press <strong>Start session</strong> and speak naturally. Turn on video if you'd like {COMPANION_NAME} to see how you're feeling.</p>
+          {idle && !checkIn && (
+            <div className="talk-welcome">
+              <h2>What's on your mind?</h2>
+              <p className="caption-hint">Pick a topic to begin, or press <strong>Start session</strong> and just talk. You can turn on video at any time.</p>
+              <div className="topic-chips" role="group" aria-label="Start a session about">
+                {TOPICS.map((topic) => (
+                  <button key={topic.id} type="button" onClick={() => requestCall(topic.id)}>
+                    <Icon>{topic.icon}</Icon>{topic.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {live && showCaptions && lastTwo.length === 0 && (
+            <p className="caption-hint">Connected. {COMPANION_NAME} will say hello, then just speak naturally.</p>
           )}
           {live && showCaptions && lastTwo.map((caption) => (
             <p key={caption.id} className={`caption caption-${caption.role}`}>
-              <span>{caption.role === 'assistant' ? COMPANION_NAME : 'You'}</span>{caption.text}
+              <span>{caption.role === 'assistant' ? COMPANION_NAME : 'You'}</span>{captionTail(caption.text, caption.role === 'assistant' ? 170 : 120)}
             </p>
           ))}
+          {live && showCaptions && call.captions.length > 0 && (
+            <button type="button" className="caption-more" onClick={() => setSheet('transcript')}>
+              <Icon>notes</Icon> Full conversation
+            </button>
+          )}
           {message && (
             <p className={`caption-message ${call.error || camera.error ? 'is-error' : ''}`} role="alert">
               {message}
@@ -226,8 +288,9 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
 
       <footer className="voice-controls">
         <div className="session-indicator">
-          <span className={`session-dot ${live ? 'is-live' : ''}`} />
-          {live && call.startedAt ? <>Live session · <Duration since={call.startedAt} /></> : 'Session offline'}
+          {live && call.startedAt
+            ? <><span className="session-dot is-live" />Live · <Duration since={call.startedAt} /></>
+            : <><Icon>lock</Icon>Private · not recorded</>}
         </div>
 
         <div className="control-row">
@@ -246,7 +309,7 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
               <Icon>call_end</Icon> End session
             </button>
           ) : (
-            <button type="button" className="call-button" onClick={requestCall}>
+            <button type="button" className="call-button" onClick={() => requestCall()}>
               <Icon>call</Icon> Start session
             </button>
           )}
@@ -276,20 +339,25 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
         </button>
       </footer>
 
-      <p className="voice-footnote">{COMPANION_NAME} is an AI companion from {BRAND.org}, not a therapist or emergency service.</p>
+      <p className="voice-footnote">{COMPANION_NAME} is an AI companion from {BRAND.org}, not a therapist or emergency service. <PolicyLink /></p>
 
       {sheet === 'consent' && (
-        <Sheet title="Before we start" icon="favorite" onClose={() => setSheet(null)}>
+        <Sheet title="Before we start" icon="favorite" onClose={() => { setSheet(null); setPendingTopic(undefined); }}>
           <ul className="consent-list">
             <li><Icon>smart_toy</Icon><span>{COMPANION_NAME} is an <strong>AI companion</strong>, not a person, therapist or emergency service.</span></li>
             <li><Icon>graphic_eq</Icon><span>Your voice, and your video if you turn the camera on, are streamed to <strong>Google Gemini</strong> so {COMPANION_NAME} can hear and see you. This app does not record or store your session.</span></li>
             <li><Icon>face</Icon><span>With the camera on, your facial expression is also estimated <strong>on your device</strong>. It's a gentle cue, not a diagnosis.</span></li>
             <li><Icon>mail</Icon><span>At the end you can choose to get the transcript and a short rating survey by email.</span></li>
             <li><Icon>support</Icon><span>If you are in danger, use <strong>Urgent help</strong> at any time to reach a real person.</span></li>
+            <li><Icon>person</Icon><span>{COMPANION_NAME} is for adults (18+). If you're younger, please use it with a parent or guardian's permission and talk to a trusted adult too.</span></li>
           </ul>
-          <div className="sheet-actions">
-            <button type="button" className="sheet-secondary" onClick={() => { setSheet(null); setTyping(true); }}>Type instead</button>
-            <button type="button" className="call-button" onClick={acceptConsent}><Icon>call</Icon> I understand, start</button>
+          <label className="check-row consent-check">
+            <input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} />
+            <span>I'm 18 or over (or have a parent or guardian's permission), and I accept the <PolicyLink>Safeguarding policy & terms of use</PolicyLink>.</span>
+          </label>
+          <div className="sheet-actions consent-actions">
+            <button type="button" className="sheet-secondary consent-type" onClick={() => { setSheet(null); setPendingTopic(undefined); setTyping(true); }}><Icon>keyboard</Icon> Type instead</button>
+            <button type="button" className="call-button" onClick={acceptConsent} disabled={!agreed}><Icon>call</Icon> I understand, start</button>
           </div>
         </Sheet>
       )}
@@ -304,6 +372,14 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
           </p>
           <h3 className="sheet-subhead">If you need a person now</h3>
           <CrisisContacts />
+          <p className="fine-print"><PolicyLink>Read our safeguarding policy & terms of use</PolicyLink></p>
+        </Sheet>
+      )}
+
+      {sheet === 'transcript' && (
+        <Sheet title="Conversation so far" icon="notes" onClose={() => setSheet(null)}>
+          <Transcript captions={call.captions} />
+          <p className="fine-print">Only in this browser tab. It isn't saved unless you choose to email it at the end.</p>
         </Sheet>
       )}
 
