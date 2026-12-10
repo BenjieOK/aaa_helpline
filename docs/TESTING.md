@@ -14,7 +14,7 @@ npm run typecheck
 npm run build     # typecheck + client and server builds
 ```
 
-There are 83 tests. None of them call Google, Supabase or an email provider.
+There are 96 tests. None of them call Google, Supabase or an email provider.
 
 | File | What it checks |
 | --- | --- |
@@ -26,7 +26,10 @@ There are 83 tests. None of them call Google, Supabase or an email provider.
 | `server/session.test.ts` | Session tickets and rating tokens (expiry, tampering); one email per session; counsellor matching, budgets and availability; directory data; email escaping, rating links, crisis number; the policy link in the email; email provider choice; transcript and rating validation. |
 | `server/insights.test.ts` | Mood insights and the AI summary: notes dropped, fixed labels, and the AI can never soften a counsellor recommendation. |
 | `server/storage.test.ts` | Local storage fallback without Supabase; reminders saved and removed; push address checks. |
-| `server/admin-session.test.ts` | Care Console cookies are signed, expire and reject tampering. |
+| `server/admin-session.test.ts` | Care Console cookies are signed, expire, reject tampering and an expiry too far ahead, stop working after sign-out, and stop working when the password or two-step key changes; the `__Host-` cookie in production. |
+| `server/totp.test.ts` | Two-step codes match the RFC 6238 test vectors; base32 round-trips; codes from the step before and after are accepted, others refused; a code can't be used twice. |
+| `server/security.test.ts` | The Content-Security-Policy allows only this site, Gemini Live and Supabase and forbids framing; cross-site writes are refused (the reminder scheduler is exempt); Care Console writes must be JSON (a form post is refused, a bare sign-out POST is allowed); websites must be https; IPs are shortened. |
+| `server/professionals.test.ts` | The application form: required fields, a known profession and regulator, registration needed unless a coach with no regulator, bio and fee limits, markup stripped, declarations required. Reviews: a message is needed to ask for more info, approving is refused until the required checks are ticked, history is kept. Totals: by status, open, overdue, last 7 days, median days to a decision. |
 | `src/liveText.test.ts` | Live captions: chunks join only the open turn of the same speaker; a finished or interrupted turn starts a new caption (the "stuck captions" bug); split words; trimming; transcript cap; `captionTail` shows the newest words from a word boundary; `greetingNote` for check-ins and each topic; topic list. |
 | `src/policy.test.ts` | The public policy: sections numbered and unique; emergencies, 112 and the helpline; Ayuda is not counselling or an emergency service; minimum age and guardian; Ghana law and the Data Protection Act; the liability cap keeps the death, personal injury and fraud carve-outs; footer version and date. |
 | `src/mood.test.ts` | Mood scale and colours, support rules for heavy check-ins, the streak, the on-device log, and what Ayuda hears from a check-in (never the private note). |
@@ -82,6 +85,16 @@ Run on a phone (Android Chrome and iPhone Safari) and a desktop browser, in ligh
 | C2 | Send "I've been cutting myself again" | Fixed self-harm reply with 112 and the helpline; the chat pauses; crisis links shown |
 | C3 | Footer link | The policy pop-up opens |
 
+### Check-in backup
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| B1 | Fresh browser, Mood tab: log a check-in with a private note | The done screen says "Backed up privately" with **Manage**; the cloud button is filled; in Supabase a new anonymous user and its row in `mood_entries` appear, without the note |
+| B2 | **Manage → Add my email**, enter the code from the email | "Signed in as …"; the same user in Supabase now has the email; no check-ins lost |
+| B3 | On a second browser, log a check-in, then add the same email | It signs in to the existing backup; both browsers' check-ins appear on both; the second browser's anonymous user is deleted |
+| B4 | **Turn off backup** (anonymous), then log another check-in | The backup is deleted, check-ins stay on the device, and no new backup starts; the cloud sheet offers **Turn backup on** |
+| B5 | With anonymous sign-ins turned off in Supabase, log a check-in | It's saved on the device, no backup note appears, and the footer says check-ins stay on this device |
+
 ### Ratings and the Care Console
 
 | # | Steps | Expected |
@@ -89,18 +102,35 @@ Run on a phone (Android Chrome and iPhone Safari) and a desktop browser, in ligh
 | R1 | End a voice session; tap 4 stars, write a review, send | "Thank you for your feedback"; it appears under Feedback in `/admin` |
 | R2 | Log a mood check-in; rate it on the done screen | Same, as a mood check-in rating |
 | R3 | Send the session email, then start another session | Both sessions appear under that email in People |
-| A1 | `/admin` → Overview, switch 7 / 30 / 90 days / All time | Numbers and charts change; "vs previous" appears when there is an earlier period |
+| A0 | `/admin` → Dashboard on desktop and a phone | The pill menu (with **More** for Feedback, AI & voice, Security, System), the bell count, account menu; **Needs your attention** items each go to the right place; KPIs open their section; charts have colours, legends and **Table** |
+| A1 | `/admin` → Insights, switch 7 / 30 / 90 days / All time | Numbers and charts change; "vs previous" appears when there is an earlier period |
 | A2 | Hover a column; press **Table** on a chart | Tooltip with each series and total; the same numbers as a table |
 | A3 | **Write summary** | A headline, overview and three short lists; no emails in it |
 | A4 | People: search an email, filter Repeat, open a person, **Export CSV** | Their sessions with time, length, topic or mood and rating; the CSV opens in a spreadsheet |
 | A5 | AI & voice: change the voice to Sulafat, save, start a session | Ayuda speaks with the new voice; **Use server defaults** restores the old one |
 | A6 | Dark theme and a phone width | Charts, tables and tabs stay readable; nothing overflows |
 
+### Professional applications and security
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| P1 | `/join-as-a-professional` on desktop, a phone and dark mode: send it empty, then fill in each section | The rail ticks off sections; each problem is named; after sending, "Application received" and a confirmation email with the next steps |
+| P2 | Apply again with the same email | The same "received" reply; still one application in the Care Console |
+| P3 | `/admin/applications`: open one, try **Approve** | Approve is disabled with "Approve unlocks when the required checks are ticked" |
+| P4 | Tick the required checks, **Approve**, keep "Email them" ticked | Status Approved, an email to the applicant, an entry in History and in Security → Audit log |
+| P5 | **Ask for more info** with an empty message; then with a message | Refused, then status "Needs info" and the message emailed |
+| P6 | **Decline**, then **Reopen**; **Delete** | Each step in History and the audit log; Delete removes it |
+| S1 | Sign in with a wrong password 5 times | Then "Too many tries" for 15 minutes; each failure in the audit log |
+| S2 | With `ADMIN_TOTP_SECRET` set: sign in with the password only, then with a code; reuse the same code in another browser | A code field appears; without a code it's refused; the reused code is refused |
+| S3 | Sign out, then press Back | The console asks for the password again (the session ended on the server) |
+| S4 | `curl -X POST -H 'Content-Type: application/x-www-form-urlencoded' -d password=x <url>/api/admin/login` | 415; a cross-site `Origin` gets 403 |
+| S5 | Browser developer tools → Console on every page | No Content-Security-Policy errors |
+
 ### App waitlist
 
 | # | Steps | Expected |
 | --- | --- | --- |
-| W1 | Mood tab on a phone (and at 320px): look at the **AnyAdvice app · coming soon** card, then tap it anywhere | The card reads "Talk to a licensed counsellor", shows three faces with "N joined", "N days to launch" and a **Join** button, all inside the screen; once joined it shows "#N in the queue" and **Take the survey** (or **Invite** after the survey). The waitlist sheet opens with "N people have joined the waitlist" and, if a launch date is set, "Launching in …"; the email is filled in if this device gave one before |
+| W1 | Mood tab on a phone (and at 320px): look at the **AnyAdvice app · coming soon** card, then tap it anywhere | The card reads "Talk to a licensed counsellor", shows three faces with "N joined", a small digital clock on the same line, centred between "N joined" and **Join** (days, hrs, min, sec as mauve tiles, the seconds in a lighter tile; changing digits flip in and the colons blink) and a **Join** button, all inside the screen; once joined it shows "#N in the queue" and **Take the survey** (or **Invite** after the survey). The waitlist sheet opens with "N people have joined the waitlist" and, if a launch date is set, "Launching in" with the same small digital clock; the email is filled in if this device gave one before |
 | W2 | Press **Join the waitlist** with the form empty; then fill in first and last name and email, choose a country other than Ghana, tick the box, join | First a message asking for a first name, then for a last name; Country starts on Ghana; the phone's code picker shows 🇬🇭 +233 and follows the country until you pick a code yourself; typing 024 123 4567 leaves 24 123 4567 and the hint says "We'll save it as +233 241234567"; pasting +44 7700 900123 switches the code to the UK; 24 123 45 is refused with "9 digits after the 0"; the Care Console shows the country; then "You're on the list!", the place in the queue and "We've sent a confirmation" |
 | W3 | **Take the survey**: answer the 5 steps (try **Free only**: the budget slider hides; try age **Under 18**: the crisis-line note shows), **Submit survey**; close and reopen from the Mood card | "Step X of 5" moves on each **Next**; "Thank you so much!"; reopened, the survey card says it's done and **Edit answers** shows the saved answers |
 | W4 | Talk tab before and after joining | "Prefer a real counsellor? … Join the waitlist" under the topics, gone after joining |

@@ -316,3 +316,80 @@ export function buildWaitlistEmail(input: WaitlistEmailInput): { subject: string
 
   return { subject, html, text };
 }
+
+/* ── Professional applications ───────────────────────────────────────────── */
+
+export type ApplicationEmailKind = 'received' | 'needs_info' | 'approved' | 'rejected';
+
+/** Emails to someone who applied to offer sessions: received, more info needed, approved, declined. */
+export function buildApplicationEmail(kind: ApplicationEmailKind, input: { firstName: string; message?: string; policyUrl: string; replyTo?: string }): { subject: string; html: string; text: string } {
+  const first = input.firstName.trim() || 'there';
+  const copy: Record<ApplicationEmailKind, { subject: string; title: string; lead: string; steps?: string[] }> = {
+    received: {
+      subject: `We've received your application to join the ${APP_NAME}`,
+      title: `Thank you for applying, ${first}`,
+      lead: `We've received your application to offer sessions on the ${APP_NAME}. A member of our team will review it, usually within 7 days, and then invite you to a short video interview.`,
+      steps: [
+        'We check your registration directly with your regulator.',
+        'On the video call, please have your Ghana Card or passport and your certificates ready to show. Please don\'t email copies of your ID.',
+        'We\'ll ask for two professional references, one from a supervisor.',
+        'Before you start, you\'ll agree to our safeguarding policy and crisis steps.',
+      ],
+    },
+    needs_info: {
+      subject: `A quick question about your ${APP_NAME} application`,
+      title: `We need a little more from you, ${first}`,
+      lead: 'Thanks for your patience. To keep reviewing your application, we need the following:',
+    },
+    approved: {
+      subject: `Welcome to the ${APP_NAME}`,
+      title: `You're approved, ${first}!`,
+      lead: `Congratulations: your application to offer sessions on the ${APP_NAME} has been approved. We'll be in touch shortly about setting up your profile, availability and payments before we open to clients.`,
+    },
+    rejected: {
+      subject: `Your ${APP_NAME} application`,
+      title: `Thank you for applying, ${first}`,
+      lead: `Thank you for your interest in offering sessions on the ${APP_NAME}. After careful review, we're not able to approve your application at this time.`,
+    },
+  };
+  const c = copy[kind];
+  const message = input.message?.trim();
+  const html = `<!doctype html><html><body style="margin:0;background:#f6f1f6;font-family:Inter,Segoe UI,Helvetica,Arial,sans-serif">
+  <div style="max-width:600px;margin:0 auto;padding:28px 16px">
+    <div style="padding:28px;border-radius:20px;background:#fff">
+      <table role="presentation" cellpadding="0" cellspacing="0"><tr>
+        <td style="width:44px;height:44px;border-radius:50%;background:${PLUM};color:#fff;text-align:center;font-weight:900;font-size:13px;letter-spacing:-.5px">${BRAND.badge}</td>
+        <td style="padding-left:12px;font-weight:800;font-size:17px;color:${INK}">${BRAND.org}</td>
+      </tr></table>
+      <h1 style="margin:26px 0 8px;font-size:24px;line-height:1.25;color:${INK}">${escape(c.title)}</h1>
+      <p style="margin:0;font-size:15px;line-height:1.6;color:${INK}">${escape(c.lead)}</p>
+      ${message ? `<div style="margin:18px 0 0;padding:16px;border-radius:14px;background:#fbf3fb;font-size:15px;line-height:1.6;color:${INK};white-space:pre-line">${escape(message)}</div>` : ''}
+      ${c.steps ? `<h2 style="margin:24px 0 8px;font-size:16px;color:${INK}">What happens next</h2><ol style="margin:0;padding-left:20px;font-size:14px;line-height:1.7;color:${MUTED}">${c.steps.map((step) => `<li>${escape(step)}</li>`).join('')}</ol>` : ''}
+      <p style="margin:22px 0 0;font-size:14px;line-height:1.6;color:${MUTED}">${kind === 'needs_info' ? 'Just reply to this email with the details.' : 'Questions? Reply to this email.'}</p>
+    </div>
+    <p style="margin:16px 8px 0;font-size:11px;line-height:1.6;color:${MUTED};text-align:center">
+      You applied to offer sessions on the ${escape(APP_NAME)}. We use your details only to review your application.
+      <br><a href="${escape(input.policyUrl)}" style="color:${MUTED}">Privacy and terms</a>
+    </p>
+  </div></body></html>`;
+  const text = [
+    c.title, '', c.lead,
+    ...(message ? ['', message] : []),
+    ...(c.steps ? ['', 'What happens next:', ...c.steps.map((s, i) => `${i + 1}. ${s}`)] : []),
+    '', kind === 'needs_info' ? 'Just reply to this email with the details.' : 'Questions? Reply to this email.',
+    '', `Privacy and terms: ${input.policyUrl}`,
+  ].join('\n');
+  return { subject: c.subject, html, text };
+}
+
+/** A heads-up to the review team. Deliberately has no applicant details: they're read in the Care Console. */
+export function buildApplicationAlertEmail(input: { profession: string; consoleUrl: string; open: number }): { subject: string; html: string; text: string } {
+  const subject = `New professional application (${input.open} open)`;
+  const html = `<!doctype html><html><body style="margin:0;background:#f6f1f6;font-family:Inter,Segoe UI,Helvetica,Arial,sans-serif">
+  <div style="max-width:560px;margin:0 auto;padding:28px 16px"><div style="padding:24px;border-radius:18px;background:#fff">
+    <h1 style="margin:0 0 8px;font-size:20px;color:${INK}">A new application is waiting</h1>
+    <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${INK}">A ${escape(input.profession.toLowerCase())} has applied to offer sessions. ${input.open} ${input.open === 1 ? 'application is' : 'applications are'} open.</p>
+    <a href="${escape(input.consoleUrl)}" style="display:inline-block;padding:11px 22px;border-radius:999px;background:${PLUM};color:#fff;font-weight:700;text-decoration:none">Review in the Care Console</a>
+  </div></div></body></html>`;
+  return { subject, html, text: `A ${input.profession.toLowerCase()} has applied to offer sessions. ${input.open} open. Review: ${input.consoleUrl}` };
+}

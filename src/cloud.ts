@@ -1,9 +1,15 @@
 /**
  * Optional backup and sync of mood check-ins across devices (Supabase).
  *
- * Off by default: check-ins live only on the device (moodLog.ts). A person can
- * choose to sign in with their email (a one-time code or link) to back their
- * check-ins up and see them on their other devices.
+ * On by default after a check-in: the first saved check-in starts an anonymous
+ * backup (a private Supabase account with no email, tied to this device), and
+ * everything already on the device is uploaded. Adding an email later keeps the
+ * same backup and makes it reachable from other devices; if that email already
+ * has a backup, the person signs in to it, this device's check-ins are merged
+ * in, and the anonymous one is deleted. Turning backup off deletes the copy in
+ * the backup and keeps everything on the device; it stays off until they turn
+ * it on again. If anonymous sign-ins aren't enabled in Supabase, nothing starts
+ * by itself and email sign-in works as before.
  *
  * - The browser talks to Supabase directly with the publishable key from
  *   /api/config. Row Level Security (supabase/migrations) means a signed-in
@@ -12,7 +18,7 @@
  * - supabase-js is only downloaded for people who start signing in, so the app
  *   stays light for everyone else.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SupabaseClient, User } from '@supabase/supabase-js';
 import { sanitizeEntry, type MoodEntry } from '../shared/mood';
 
@@ -20,6 +26,8 @@ type PublicConfig = { url: string; publishableKey: string };
 
 /** Set once the person starts signing in; until then supabase-js isn't loaded. */
 const SYNC_FLAG = 'aaa-sync-on';
+/** Set when the person turned backup off (or signed out): no automatic backup until they turn it on again. */
+const OFF_FLAG = 'aaa-backup-off';
 const STATE_KEY = 'aaa-sync-state';
 /** The most check-ins read from the backup in one sync (the device keeps 1000). */
 const FETCH_LIMIT = 1000;
@@ -148,10 +156,22 @@ export function mergeLogs(local: MoodEntry[], remote: MoodEntry[], state: Pick<S
 export type Cloud = {
   /** Sync is set up on the server. */
   available: boolean;
-  user: { id: string; email: string } | null;
+  /** `anonymous`: backed up without an email yet (this device only). */
+  user: { id: string; email: string; anonymous: boolean } | null;
+  /** The person turned backup off on this device. */
+  off: boolean;
+  /** Automatic backup couldn't start this visit (e.g. anonymous sign-ins are off in Supabase, or offline). */
+  autoFailed: boolean;
   syncing: boolean;
   lastSynced: number | null;
   error: string;
+  /** Starts the automatic backup after a check-in, unless it's off or already on. Resolves true when it just started. */
+  autoBackup: () => Promise<boolean>;
+  /** Turns automatic backup back on after it was turned off. */
+  turnOn: () => Promise<void>;
+  /** Turns backup off: deletes the backup (for an anonymous one, the account too) and keeps the device's check-ins. */
+  turnOff: () => Promise<void>;
+  /** Emails a code: to add the email to an anonymous backup, or to sign in. */
   sendCode: (email: string) => Promise<void>;
   verifyCode: (email: string, code: string) => Promise<void>;
   /** Reads the backup and merges it with the device log. `getLocal` is read after the network call, so new check-ins aren't lost. */
@@ -172,6 +192,11 @@ export function useCloud(): Cloud {
   const [syncing, setSyncing] = useState(false);
   const [lastSynced, setLastSynced] = useState<number | null>(null);
   const [error, setError] = useState('');
+  const [off, setOff] = useState(() => Boolean(read(OFF_FLAG, false)));
+  const [autoFailed, setAutoFailed] = useState(false);
+  /** How the last code was sent: added to the anonymous backup, or a sign-in to an existing account. */
+  const codeMode = useRef<'link' | 'signin'>('signin');
+  const starting = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -197,22 +222,105 @@ export function useCloud(): Cloud {
 
   useEffect(() => { if (user) setLastSynced(loadState(user.id).lastSynced); }, [user?.id]);
 
+  const autoBackup = useCallback(async () => {
+    if (user || starting.current || read(OFF_FLAG, false) || !(await loadConfig())) return false;
+    starting.current = true;
+    try {
+      const supabase = await client();
+      const { data, error: signInError } = await supabase.auth.signInAnonymously();
+      // Not enabled in Supabase, offline or rate-limited: stay on the device; the next check-in tries again.
+      if (signInError || !data.user) { setAutoFailed(true); return false; }
+      write(SYNC_FLAG, true);
+      setAutoFailed(false);
+      setUser(data.user); // the page then syncs, which uploads everything on the device
+      return true;
+    } catch {
+      setAutoFailed(true);
+      return false;
+    } finally {
+      starting.current = false;
+    }
+  }, [user]);
+
+  const turnOn = useCallback(async () => {
+    forget(OFF_FLAG);
+    setOff(false);
+    if (!(await autoBackup())) throw new Error("Backup couldn't start right now. Please try again, or sign in with your email.");
+  }, [autoBackup]);
+
+  /** Deletes the signed-in account on the server (its backup goes with it). */
+  const deleteOnServer = async (token: string) => {
+    const response = await fetch('/api/account/delete', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({})) as { error?: string };
+      throw new Error(result.error || 'Your backup could not be deleted right now. Please try again.');
+    }
+  };
+
+  const signedOut = (turnedOff: boolean) => {
+    forget(STATE_KEY);
+    forget(SYNC_FLAG);
+    if (turnedOff) { write(OFF_FLAG, true); setOff(true); }
+    setUser(null);
+    setLastSynced(null);
+  };
+
+  const turnOff = useCallback(async () => {
+    if (!user) { write(OFF_FLAG, true); setOff(true); return; }
+    const supabase = await client();
+    if (user.is_anonymous) {
+      // No email to come back with, so the account itself goes.
+      const { data } = await supabase.auth.getSession();
+      if (data.session) await deleteOnServer(data.session.access_token);
+    } else {
+      const { error: deleteError } = await supabase.from('mood_entries').delete().eq('user_id', user.id);
+      if (deleteError) throw friendly(deleteError, 'Your backup could not be deleted right now. Please try again.');
+    }
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+    signedOut(true);
+  }, [user]);
+
   const sendCode = useCallback(async (email: string) => {
+    forget(OFF_FLAG);
+    setOff(false);
     write(SYNC_FLAG, true);
     const supabase = await client();
+    const redirect = `${window.location.origin}/mood`;
+    if (user?.is_anonymous) {
+      // Add the email to this backup, keeping the same account and check-ins.
+      const { error: linkError } = await supabase.auth.updateUser({ email: email.trim() }, { emailRedirectTo: redirect });
+      if (!linkError) { codeMode.current = 'link'; return; }
+      const taken = (linkError as { code?: string }).code === 'email_exists' || /already (been )?registered|already exists/i.test(linkError.message);
+      if (!taken) throw friendly(linkError, 'The email could not be sent. Check the address and try again.');
+      // That email already has a backup: sign in to it instead (this device's check-ins are merged in).
+    }
     const { error: sendError } = await supabase.auth.signInWithOtp({
       email: email.trim(),
-      options: { shouldCreateUser: true, emailRedirectTo: `${window.location.origin}/mood` },
+      options: { shouldCreateUser: true, emailRedirectTo: redirect },
     });
     if (sendError) throw friendly(sendError, 'The email could not be sent. Check the address and try again.');
-  }, []);
+    codeMode.current = 'signin';
+  }, [user]);
 
   const verifyCode = useCallback(async (email: string, code: string) => {
     const supabase = await client();
-    const { data, error: verifyError } = await supabase.auth.verifyOtp({ email: email.trim(), token: code.replace(/\s/g, ''), type: 'email' });
+    const token = code.replace(/\s/g, '');
+    if (codeMode.current === 'link') {
+      const { data, error: verifyError } = await supabase.auth.verifyOtp({ email: email.trim(), token, type: 'email_change' });
+      if (verifyError || !data.user) throw friendly(verifyError, 'That code did not work. Please try again.');
+      setUser(data.user);
+      setError('');
+      return;
+    }
+    // Moving from an anonymous backup to an existing account: remember the old one to delete it afterwards.
+    const before = (await supabase.auth.getSession()).data.session;
+    const anonymousToken = before?.user.is_anonymous ? before.access_token : null;
+    const { data, error: verifyError } = await supabase.auth.verifyOtp({ email: email.trim(), token, type: 'email' });
     if (verifyError || !data.session) throw friendly(verifyError, 'That code did not work. Please try again.');
+    forget(STATE_KEY); // a different account: the next sync uploads what this device has
     setUser(data.session.user);
     setError('');
+    if (anonymousToken) void deleteOnServer(anonymousToken).catch(() => undefined);
   }, []);
 
   const sync = useCallback(async (getLocal: () => MoodEntry[], apply: (merged: MoodEntry[]) => void) => {
@@ -292,13 +400,11 @@ export function useCloud(): Cloud {
     write(STATE_KEY, { userId: user.id, synced: [], pendingDeletes: [], lastSynced: Date.now() } satisfies SyncState);
   }, [user]);
 
+  /** Signs out of an email backup. Automatic backup stays off on this device until turned on again. */
   const signOut = useCallback(async () => {
     const supabase = await client();
     await supabase.auth.signOut({ scope: 'local' });
-    forget(STATE_KEY);
-    forget(SYNC_FLAG);
-    setUser(null);
-    setLastSynced(null);
+    signedOut(true);
   }, []);
 
   const deleteAccount = useCallback(async () => {
@@ -306,22 +412,15 @@ export function useCloud(): Cloud {
     const { data } = await supabase.auth.getSession();
     const token = data.session?.access_token;
     if (!token) throw new Error('Please sign in again first.');
-    const response = await fetch('/api/account/delete', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
-    if (!response.ok) {
-      const result = await response.json().catch(() => ({})) as { error?: string };
-      throw new Error(result.error || 'Your account could not be deleted right now. Please try again.');
-    }
+    await deleteOnServer(token);
     await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
-    forget(STATE_KEY);
-    forget(SYNC_FLAG);
-    setUser(null);
-    setLastSynced(null);
+    signedOut(true);
   }, []);
 
   return {
     available,
-    user: user ? { id: user.id, email: user.email ?? '' } : null,
-    syncing, lastSynced, error,
-    sendCode, verifyCode, sync, pushEntry, removeEntry, removeAll, signOut, deleteAccount,
+    user: user ? { id: user.id, email: user.email ?? '', anonymous: Boolean(user.is_anonymous) } : null,
+    off, autoFailed, syncing, lastSynced, error,
+    autoBackup, turnOn, turnOff, sendCode, verifyCode, sync, pushEntry, removeEntry, removeAll, signOut, deleteAccount,
   };
 }

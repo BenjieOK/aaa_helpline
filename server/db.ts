@@ -40,7 +40,7 @@ export function publicSupabaseConfig(): { url: string; publishableKey: string } 
 export async function checkDatabase(): Promise<{ ok: boolean; error?: string }> {
   const supabase = db();
   if (!supabase) return { ok: false, error: 'Not configured' };
-  const checks = await Promise.all(['ratings', 'session_emails', 'reminders', 'mood_entries', 'activity', 'app_settings', 'waitlist']
+  const checks = await Promise.all(['ratings', 'session_emails', 'reminders', 'mood_entries', 'activity', 'app_settings', 'waitlist', 'professional_applications', 'admin_audit']
     .map((table) => supabase.from(table).select('*', { count: 'exact', head: true }).then(({ error }) => (error ? `${table}: ${error.message}` : ''))));
   const errors = checks.filter(Boolean);
   return errors.length ? { ok: false, error: errors.join('; ') } : { ok: true };

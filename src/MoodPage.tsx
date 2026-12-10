@@ -139,6 +139,8 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
   const [note, setNote] = useState('');
   const [showAllFeelings, setShowAllFeelings] = useState(false);
   const [saved, setSaved] = useState<MoodEntry | null>(null);
+  /** Backup turned itself on with this check-in: say so on the done screen. */
+  const [backupStarted, setBackupStarted] = useState(false);
   const [sheet, setSheet] = useState<'crisis' | 'directory' | 'reminders' | 'sync' | null>(null);
   const [directoryConcern, setDirectoryConcern] = useState('');
   const [profile, setProfile] = useState<Counsellor | null>(null);
@@ -260,6 +262,9 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
     };
     applyLog([entry, ...log]);
     cloud.pushEntry(entry);
+    // Backup is on by default: the first check-in starts it (unless turned off), and the sync uploads the whole log.
+    setBackupStarted(false);
+    if (!cloud.user) void cloud.autoBackup().then(setBackupStarted);
     const began = flowStartRef.current ?? Date.now();
     // Usage record: the level and categories only, never the note.
     trackActivity({
@@ -313,7 +318,7 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
               type="button"
               className={`glass-button ${cloud.user ? 'is-on' : ''}`}
               onClick={() => setSheet('sync')}
-              aria-label={cloud.user ? 'Backup is on. Manage it' : 'Back up and sync your check-ins'}
+              aria-label={cloud.user ? 'Backup is on. Manage it' : cloud.off ? 'Backup is off. Turn it on' : 'Back up and sync your check-ins'}
               title="Backup & sync"
             >
               <Icon>{cloud.syncing ? 'cloud_sync' : cloud.user ? 'cloud_done' : 'cloud'}</Icon>
@@ -476,6 +481,14 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
               </div>
             )}
 
+            {backupStarted && cloud.user?.anonymous && (
+              <p className="backup-note" role="status">
+                <Icon>cloud_done</Icon>
+                <span><strong>Backed up privately.</strong> Your check-ins are saved securely so they aren't lost; private notes stay on this device.</span>
+                <button type="button" className="text-button" onClick={() => setSheet('sync')}>Manage</button>
+              </p>
+            )}
+
             <DoneMessage
               entry={saved}
               onTalk={() => onTalk(describeForAyuda(saved), levelOf(saved.value).label)}
@@ -516,7 +529,7 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
       </main>
 
       <p className="voice-footnote">
-        <span className="hide-phone">{cloud.user ? 'Check-ins are saved on this device and backed up to your account (private notes stay here).' : 'Check-ins and notes stay on this device; we keep only a simple usage record.'} </span>
+        <span className="hide-phone">{cloud.user ? 'Check-ins are saved on this device and backed up privately (private notes stay here).' : cloud.off || !cloud.available || cloud.autoFailed ? 'Check-ins and notes stay on this device; we keep only a simple usage record.' : 'Check-ins are backed up privately after your first one; private notes stay on this device.'} </span>
         {COMPANION_NAME} is an AI companion, not a therapist or emergency service. <PolicyLink />
       </p>
 
@@ -1053,6 +1066,64 @@ function SyncSheet({ cloud, count, onSync, onDeleted, onClose }: {
     void run(async () => { await cloud.verifyCode(sentTo, code); });
   };
 
+  const emailForm = (button: string) => !sentTo ? (
+    <form className="sync-form" onSubmit={send}>
+      <label>
+        Email
+        <input type="email" autoComplete="email" inputMode="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" />
+      </label>
+      <button type="submit" className="call-button" disabled={busy || !email.includes('@')}><Icon>mail</Icon> {busy ? 'Sending…' : button}</button>
+    </form>
+  ) : (
+    <form className="sync-form" onSubmit={verify}>
+      <p className="reminder-note"><Icon>mark_email_read</Icon><span>We sent an email to <strong>{sentTo}</strong>. Enter the code from it, or open its link on this device.</span></p>
+      <label>
+        Code
+        <input
+          type="text" inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9 ]{6,12}" maxLength={12}
+          value={code} onChange={(event) => setCode(event.target.value)} placeholder="123456"
+        />
+      </label>
+      <button type="submit" className="call-button" disabled={busy || code.replace(/\s/g, '').length < 6}><Icon>login</Icon> {busy ? 'Checking…' : 'Confirm'}</button>
+      <button type="button" className="sheet-secondary" disabled={busy} onClick={() => { setSentTo(''); setError(''); }}>Use a different email</button>
+    </form>
+  );
+
+  const turnOffButton = (
+    <button
+      type="button"
+      className="sync-danger"
+      disabled={busy}
+      onClick={() => {
+        if (!window.confirm('Turn off backup? Your backed-up check-ins are deleted; the ones on this device stay here.')) return;
+        void run(async () => { await cloud.turnOff(); onClose(); });
+      }}
+    >
+      <Icon>cloud_off</Icon> Turn off backup
+    </button>
+  );
+
+  if (cloud.user?.anonymous) {
+    const synced = cloud.lastSynced ? new Date(cloud.lastSynced) : null;
+    return (
+      <Sheet title="Backup is on" icon="cloud_done" onClose={onClose}>
+        <p className="sheet-copy">
+          Your check-ins are backed up privately, linked to this device. Add your email to keep them if you lose or change your phone, and to see them on your other devices.
+          {synced ? ` Last backed up ${dayLabel(synced).toLowerCase()} at ${timeLabel(synced)}.` : ''}
+        </p>
+        <ul className="sync-points">
+          <li><Icon>lock</Icon>Only you can see your check-ins.</li>
+          <li><Icon>edit_off</Icon>Private notes stay on this device and are never uploaded.</li>
+          <li><Icon>delete</Icon>Turn it off at any time; the backup is deleted.</li>
+        </ul>
+        {emailForm('Add my email')}
+        {(error || cloud.error) && <p className="form-error" role="alert">{error || cloud.error}</p>}
+        {message && <p className="reminder-ok" role="status"><Icon>check_circle</Icon>{message}</p>}
+        {turnOffButton}
+      </Sheet>
+    );
+  }
+
   if (cloud.user) {
     const synced = cloud.lastSynced ? new Date(cloud.lastSynced) : null;
     return (
@@ -1091,37 +1162,23 @@ function SyncSheet({ cloud, count, onSync, onDeleted, onClose }: {
   return (
     <Sheet title="Back up your check-ins" icon="cloud" onClose={onClose}>
       <p className="sheet-copy">
-        Sign in with your email to keep your check-ins safe and see them on your other devices.
+        {cloud.off ? 'Backup is off on this device. ' : ''}Keep your check-ins safe if you lose or change your phone.
         {count > 0 ? ` The ${count} ${count === 1 ? 'check-in' : 'check-ins'} on this device will be backed up.` : ''}
       </p>
       <ul className="sync-points">
         <li><Icon>lock</Icon>Only you can see your check-ins.</li>
         <li><Icon>edit_off</Icon>Private notes stay on this device and are never uploaded.</li>
-        <li><Icon>delete</Icon>You can delete your account and backup at any time.</li>
+        <li><Icon>delete</Icon>You can turn it off and delete the backup at any time.</li>
       </ul>
-      {!sentTo ? (
-        <form className="sync-form" onSubmit={send}>
-          <label>
-            Email
-            <input type="email" autoComplete="email" inputMode="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" />
-          </label>
-          <button type="submit" className="call-button" disabled={busy || !email.includes('@')}><Icon>mail</Icon> {busy ? 'Sending…' : 'Email me a code'}</button>
-        </form>
-      ) : (
-        <form className="sync-form" onSubmit={verify}>
-          <p className="reminder-note"><Icon>mark_email_read</Icon><span>We sent an email to <strong>{sentTo}</strong>. Enter the code from it, or open its link on this device.</span></p>
-          <label>
-            Code
-            <input
-              type="text" inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9 ]{6,12}" maxLength={12}
-              value={code} onChange={(event) => setCode(event.target.value)} placeholder="123456"
-            />
-          </label>
-          <button type="submit" className="call-button" disabled={busy || code.replace(/\s/g, '').length < 6}><Icon>login</Icon> {busy ? 'Checking…' : 'Sign in'}</button>
-          <button type="button" className="sheet-secondary" disabled={busy} onClick={() => { setSentTo(''); setError(''); }}>Use a different email</button>
-        </form>
+      {cloud.off && !sentTo && (
+        <button type="button" className="call-button sync-turn-on" disabled={busy} onClick={() => run(async () => { await cloud.turnOn(); setMessage('Backup is on.'); })}>
+          <Icon>cloud_upload</Icon> {busy ? 'Turning on…' : 'Turn backup on'}
+        </button>
       )}
+      {cloud.off && !sentTo && <p className="sync-or">or sign in with your email to use it on all your devices</p>}
+      {emailForm('Email me a code')}
       {(error || cloud.error) && <p className="form-error" role="alert">{error || cloud.error}</p>}
+      {message && <p className="reminder-ok" role="status"><Icon>check_circle</Icon>{message}</p>}
     </Sheet>
   );
 }

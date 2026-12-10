@@ -1,29 +1,42 @@
 /**
- * Care Console (/admin): sign-in, then five tabs.
+ * Care Console (/admin): sign-in, then a top menu of sections. Each section
+ * has its own address (/admin/applications, /admin/waitlist...), so a reload
+ * or a shared link opens the same place.
  *
- * - Overview: key numbers against the previous period, an AI brief, and charts
- *   of activity, timing, session length, topics, mood and safety signals.
- * - People: everyone who used the service, by email when they gave one, with
- *   each session's time, length, topic or mood, and rating. CSV export.
- * - Feedback: ratings and reviews from Talk, chat and Mood.
- * - Waitlist: sign-ups for the AnyAdvice app, where they came from, what
- *   they want, and whether they used Talk or Mood. CSV export and removal.
- * - AI & voice: change the voice model, voice, text chat model and summary
- *   model. Saved on the server; new sessions use them straight away.
- * - System: configuration status and the launch checklist.
+ * Main menu:
+ * - Dashboard: what needs attention today (applications waiting, safety
+ *   signals, low ratings, setup), this week against last week, the last 14
+ *   days, the launch countdown, the review pipeline and recent console activity.
+ * - Applications: professionals who applied to offer sessions. Verification
+ *   checklist, private notes, and decisions (approve, ask for more, decline)
+ *   that email the applicant.
+ * - People: everyone who used the service, each session, CSV export.
+ * - Waitlist: app sign-ups, the launch date, survey answers, CSV export.
+ * - Insights: charts of activity, timing, session length, topics, mood,
+ *   safety signals, and an AI brief.
+ * More menu: Feedback (ratings and reviews), AI & voice (models), Security
+ * (two-step sign-in, protections and the audit log), System (configuration).
+ *
+ * Adding a section: add it to SECTIONS and render it in <SectionBody>.
  *
  * Analytics come from usage records (server/activity.ts): times, lengths and
  * fixed facts, never conversation content or private notes.
  */
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { Analytics, UserSummary } from '../../server/analytics';
 import type { AiSettings, ModelOptions } from '../../server/settings';
 import type { WaitlistRow, WaitlistStats } from '../../server/waitlist';
+import type { Application, ApplicationStats } from '../../server/professionals';
+import type { AuditEntry } from '../../server/audit';
 import { WAITLIST_AGES, WAITLIST_FREQUENCY, WAITLIST_PAYMENT, WAITLIST_SOURCES, budgetLabel, interestLabel, formatLabel as waitlistFormatLabel, labelOf, licenceLabel } from '../../shared/waitlist';
-import { countryName } from '../../shared/countries';
+import {
+  APPLICATION_STATUSES, HOURS, LANGUAGES, PROFESSIONS, QUALIFICATIONS, REGULATORS, SESSION_FORMATS, SPECIALISMS, VERIFICATION_CHECKS,
+  labelFor, requiredChecks, type ApplicationStatus, type VerificationCheck,
+} from '../../shared/professionals';
+import { countryName, flag } from '../../shared/countries';
 import { Countdown } from '../Waitlist';
 import { levelOf, MOOD_LEVELS } from '../../shared/mood';
-import { Icon, LogoLockup, ThemeToggle } from '../ui';
+import { Icon, LogoBadge, ThemeToggle } from '../ui';
 import { Bars, ChartCard, Columns, Line, type Series } from './charts';
 
 type AdminStatus = {
@@ -42,20 +55,46 @@ type AdminStatus = {
   reminderCount: number | null;
   adminConfigured: boolean;
   sessionSecretConfigured: boolean;
+  totpEnabled: boolean;
+  adminPasswordLength: number;
+  publicUrl: boolean;
+  adminAlerts: boolean;
 };
 
 type Brief = { headline: string; overview: string; highlights: string[]; watch: string[]; actions: string[]; at: string };
 type SettingsResponse = { settings: AiSettings & { saved: boolean }; defaults: AiSettings; voices: { name: string; style: string }[]; models: ModelOptions; nimAvailable: boolean };
 
-type Tab = 'overview' | 'people' | 'feedback' | 'waitlist' | 'ai' | 'system';
-const TABS: { id: Tab; label: string; icon: string }[] = [
-  { id: 'overview', label: 'Overview', icon: 'insights' },
-  { id: 'people', label: 'People', icon: 'group' },
-  { id: 'feedback', label: 'Feedback', icon: 'reviews' },
-  { id: 'waitlist', label: 'Waitlist', icon: 'rocket_launch' },
-  { id: 'ai', label: 'AI & voice', icon: 'graphic_eq' },
-  { id: 'system', label: 'System', icon: 'settings' },
+type DashApp = { id: string; name: string; profession: string; status: ApplicationStatus; createdAt: string; country: string };
+type Dash = {
+  week: { kpis: Analytics['kpis']; previous: Analytics['previous']; risks: Analytics['risks'] } | null;
+  daily: Analytics['daily'];
+  waitlist: { total: number; last7: number; previous7: number; professionals: number; daily: WaitlistStats['daily'] } | null;
+  applications: { stats: ApplicationStats; waiting: DashApp[] } | null;
+  lowRatings: Analytics['reviews'];
+  audit: AuditEntry[];
+  launchAt: string | null;
+  countStart: number;
+  setup: string[];
+};
+
+type Section = 'dashboard' | 'applications' | 'people' | 'waitlist' | 'insights' | 'feedback' | 'ai' | 'security' | 'system';
+/** The menu. `more` ones sit under "More". Add a section here and in <SectionBody>. */
+const SECTIONS: { id: Section; label: string; icon: string; blurb: string; more?: boolean; period?: boolean }[] = [
+  { id: 'dashboard', label: 'Dashboard', icon: 'space_dashboard', blurb: 'What needs you today, and how this week is going' },
+  { id: 'applications', label: 'Applications', icon: 'how_to_reg', blurb: 'Professionals who applied to offer sessions' },
+  { id: 'people', label: 'People', icon: 'group', blurb: 'Everyone who used Talk, chat or Mood', period: true },
+  { id: 'waitlist', label: 'Waitlist', icon: 'rocket_launch', blurb: 'Sign-ups for the app, the launch date and survey answers' },
+  { id: 'insights', label: 'Insights', icon: 'insights', blurb: 'Activity, timing, topics, mood and safety signals', period: true },
+  { id: 'feedback', label: 'Feedback', icon: 'reviews', blurb: 'Ratings and reviews from Talk, chat and Mood', more: true, period: true },
+  { id: 'ai', label: 'AI & voice', icon: 'graphic_eq', blurb: 'The models and voice Ayuda uses', more: true },
+  { id: 'security', label: 'Security', icon: 'shield_lock', blurb: 'Sign-in protection, safeguards and the audit log', more: true },
+  { id: 'system', label: 'System', icon: 'settings', blurb: 'Configuration and the launch checklist', more: true },
 ];
+const sectionFromPath = (): Section => {
+  const id = window.location.pathname.replace(/^\/admin\/?/, '').split('/')[0];
+  return SECTIONS.some((s) => s.id === id) ? id as Section : 'dashboard';
+};
+
 const PERIODS: { value: string; label: string }[] = [
   { value: '7', label: '7 days' }, { value: '30', label: '30 days' }, { value: '90', label: '90 days' }, { value: 'all', label: 'All time' },
 ];
@@ -80,69 +119,67 @@ const hours = (min: number) => (min >= 120 ? `${(min / 60).toFixed(1)} h` : `${m
 const dateTime = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const shortDate = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const moodName = (value: number | null) => (value === null ? '–' : levelOf(value).label);
+/** "just now", "5 min ago", "3 h ago", "2 days ago", then the date. */
+const ago = (iso: string) => {
+  const sec = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (sec < 60) return 'just now';
+  if (sec < 3600) return `${Math.floor(sec / 60)} min ago`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)} h ago`;
+  if (sec < 7 * 86400) return `${Math.floor(sec / 86400)} ${Math.floor(sec / 86400) === 1 ? 'day' : 'days'} ago`;
+  return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+};
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : many}`;
 
+/** JSON in and out. Bodies are always sent as JSON (the server refuses anything else for admin writes). */
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init);
+  const headers = new Headers(init?.headers);
+  if (init?.body !== undefined && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  const response = await fetch(url, { ...init, headers });
   const result = await response.json().catch(() => ({})) as T & { error?: string };
   if (response.status === 401) throw Object.assign(new Error('signed-out'), { signedOut: true });
   if (!response.ok) throw new Error(result.error || 'Something went wrong.');
   return result;
 }
 
-export function AdminPage() {
-  const [signedIn, setSignedIn] = useState<boolean | null>(null);
+/** A button that opens a small menu below it. Closes on Escape, a click outside, or choosing an item. */
+function Menu({ label, button, children, align = 'start', className = '' }: { label: string; button: ReactNode; children: (close: () => void) => ReactNode; align?: 'start' | 'end'; className?: string }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (event: MouseEvent) => { if (!ref.current?.contains(event.target as Node)) setOpen(false); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [open]);
+  return (
+    <div className={`console-menu ${className}`} ref={ref}>
+      <button type="button" className="console-menu-button" aria-haspopup="menu" aria-expanded={open} aria-label={label} onClick={() => setOpen(!open)}>{button}</button>
+      {open && <div className={`console-menu-list is-${align}`} role="menu">{children(() => setOpen(false))}</div>}
+    </div>
+  );
+}
+
+function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
   const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
+  const [needsCode, setNeedsCode] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState<Tab>('overview');
-  const [period, setPeriod] = useState('30');
-  const [status, setStatus] = useState<AdminStatus | null>(null);
-  const [data, setData] = useState<Analytics | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  const handle = (err: unknown) => {
-    if ((err as { signedOut?: boolean }).signedOut) setSignedIn(false);
-    else setError(err instanceof Error ? err.message : 'Something went wrong.');
-  };
-
-  const load = async (days = period) => {
-    setLoading(true);
-    setError('');
-    try {
-      const [nextStatus, analytics] = await Promise.all([
-        api<AdminStatus>('/api/admin/status'),
-        api<Analytics>(`/api/admin/analytics?days=${days}`).catch((err: unknown) => {
-          if ((err as { signedOut?: boolean }).signedOut) throw err;
-          setError(err instanceof Error ? err.message : 'Analytics could not be loaded.');
-          return null;
-        }),
-      ]);
-      setStatus(nextStatus);
-      setData(analytics);
-      setSignedIn(true);
-    } catch (err) {
-      handle(err);
-      if (signedIn === null) setSignedIn(false);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => { void load(); }, []);
-
-  const changePeriod = (value: string) => {
-    setPeriod(value);
-    void load(value);
-  };
+  useEffect(() => {
+    void fetch('/api/admin/login-info').then((r) => r.json()).then((info: { totp?: boolean }) => setNeedsCode(Boolean(info.totp))).catch(() => undefined);
+  }, []);
 
   const signIn = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setBusy(true);
     setError('');
     try {
-      await api('/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
+      await api('/api/admin/login', { method: 'POST', body: JSON.stringify({ password, code }) });
       setPassword('');
-      await load();
+      setCode('');
+      await onSignedIn();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign-in failed.');
     } finally {
@@ -150,86 +187,232 @@ export function AdminPage() {
     }
   };
 
+  return (
+    <section className="login-card">
+      <div className="login-mark"><Icon>lock</Icon></div>
+      <span className="eyebrow">CARE CONSOLE</span>
+      <h1>Welcome back.</h1>
+      <p>Sign in to review applications, see how people use the service, read feedback and adjust the AI.</p>
+      <form onSubmit={signIn}>
+        <label htmlFor="admin-password">Admin password</label>
+        <input autoComplete="current-password" id="admin-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+        {needsCode && (
+          <>
+            <label htmlFor="admin-code" className="login-code-label">6-digit code from your authenticator app</label>
+            <input id="admin-code" className="login-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,7}" maxLength={7} value={code} onChange={(event) => setCode(event.target.value.replace(/[^\d ]/g, ''))} placeholder="123 456" required />
+          </>
+        )}
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <button className="primary-button login-button" type="submit" disabled={busy || !password || (needsCode && code.replace(/\s/g, '').length !== 6)}>
+          {busy ? 'Signing in…' : 'Sign in'} <Icon>arrow_forward</Icon>
+        </button>
+      </form>
+      <p className="login-footnote"><Icon>shield_lock</Icon>{needsCode ? 'Two-step sign-in is on.' : 'The admin password is set by the service owner on the server.'} Five wrong tries locks sign-in for 15 minutes.</p>
+    </section>
+  );
+}
+
+export function AdminPage() {
+  const [signedIn, setSignedIn] = useState<boolean | null>(null);
+  const [error, setError] = useState('');
+  const [section, setSection] = useState<Section>(sectionFromPath);
+  const [period, setPeriod] = useState('30');
+  const [status, setStatus] = useState<AdminStatus | null>(null);
+  const [data, setData] = useState<Analytics | null>(null);
+  const [dash, setDash] = useState<Dash | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [stamp, setStamp] = useState(0);
+
+  const handle = (err: unknown) => {
+    if ((err as { signedOut?: boolean }).signedOut) setSignedIn(false);
+    else setError(err instanceof Error ? err.message : 'Something went wrong.');
+  };
+
+  const loadDash = useCallback(async () => {
+    try {
+      setDash(await api<Dash>('/api/admin/dashboard'));
+    } catch (err) {
+      handle(err);
+    }
+  }, []);
+
+  const load = async (days = period) => {
+    setLoading(true);
+    setError('');
+    try {
+      const [nextStatus, analytics, nextDash] = await Promise.all([
+        api<AdminStatus>('/api/admin/status'),
+        api<Analytics>(`/api/admin/analytics?days=${days}`).catch((err: unknown) => {
+          if ((err as { signedOut?: boolean }).signedOut) throw err;
+          setError(err instanceof Error ? err.message : 'Analytics could not be loaded.');
+          return null;
+        }),
+        api<Dash>('/api/admin/dashboard').catch((err: unknown) => {
+          if ((err as { signedOut?: boolean }).signedOut) throw err;
+          return null;
+        }),
+      ]);
+      setStatus(nextStatus);
+      setData(analytics);
+      setDash(nextDash);
+      setStamp(Date.now());
+      setSignedIn(true);
+    } catch (err) {
+      handle(err);
+      setSignedIn((current) => current ?? false);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const onPop = () => setSection(sectionFromPath());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+  useEffect(() => {
+    const meta = SECTIONS.find((s) => s.id === section)!;
+    document.title = `${meta.label} · Care Console`;
+  }, [section]);
+
+  const go = useCallback((next: Section) => {
+    const path = next === 'dashboard' ? '/admin' : `/admin/${next}`;
+    if (window.location.pathname !== path) window.history.pushState(null, '', path);
+    setSection(next);
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const changePeriod = (value: string) => {
+    setPeriod(value);
+    void load(value);
+  };
+
   const signOut = async () => {
     await fetch('/api/admin/logout', { method: 'POST' }).catch(() => undefined);
     setStatus(null);
     setData(null);
+    setDash(null);
     setSignedIn(false);
   };
 
+  if (!signedIn) {
+    return (
+      <div className="admin-page">
+        <header className="site-header admin-header">
+          <a className="brand" href="/admin" aria-label="Care Console"><LogoBadge /><span>AnyAdvice <span className="brand-light">Care Console</span></span></a>
+          <div className="header-actions"><a className="admin-link" href="/">Client view</a><ThemeToggle /></div>
+        </header>
+        <main className="admin-main">
+          {signedIn === null ? <div className="admin-loading"><span className="spinner" /> Checking admin access…</div> : <SignIn onSignedIn={() => load()} />}
+        </main>
+        <footer className="site-footer"><span>AnyAdvice Helpline · Care Console</span><a href="/">Back to client view</a></footer>
+      </div>
+    );
+  }
+
+  const meta = SECTIONS.find((s) => s.id === section)!;
+  const open = dash?.applications?.stats.open ?? 0;
+  const moreActive = SECTIONS.find((s) => s.id === section)?.more;
+  const navButton = (s: typeof SECTIONS[number]) => (
+    <button key={s.id} type="button" className={section === s.id ? 'is-on' : ''} aria-current={section === s.id ? 'page' : undefined} onClick={() => go(s.id)}>
+      <Icon>{s.icon}</Icon><span>{s.label}</span>
+      {s.id === 'applications' && open > 0 && <span className="console-count" aria-label={`${open} waiting`}>{open}</span>}
+    </button>
+  );
+
   return (
-    <div className="admin-page">
-      <header className="site-header admin-header">
-        <LogoLockup suffix="Care Console" />
-        <div className="header-actions">
-          <a className="admin-link" href="/">Client view</a>
-          <ThemeToggle />
-        </div>
-      </header>
-      <main className={`admin-main ${signedIn ? 'is-wide' : ''}`}>
-        {signedIn === null ? (
-          <div className="admin-loading"><span className="spinner" /> Checking admin access…</div>
-        ) : !signedIn ? (
-          <section className="login-card">
-            <div className="login-mark"><Icon>lock</Icon></div>
-            <span className="eyebrow">ADMIN ACCESS</span>
-            <h1>Welcome back.</h1>
-            <p>Sign in to see how people use the service, read feedback and adjust the AI.</p>
-            <form onSubmit={signIn}>
-              <label htmlFor="admin-password">Admin password</label>
-              <input autoComplete="current-password" id="admin-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} required />
-              {error && <p className="form-error" role="alert">{error}</p>}
-              <button className="primary-button login-button" type="submit" disabled={busy || !password}>
-                {busy ? 'Signing in…' : 'Sign in'} <Icon>arrow_forward</Icon>
-              </button>
-            </form>
-            <p className="login-footnote">The admin password is set by the service owner on the server.</p>
-          </section>
-        ) : (
-          <section className="admin-dashboard viz">
-            <div className="admin-title-row">
-              <div>
-                <span className="eyebrow">CARE CONSOLE</span>
-                <h1>{TABS.find((t) => t.id === tab)!.label}</h1>
-                <p>{tab === 'waitlist' ? 'Everyone who has joined, newest first' : tab === 'ai' || tab === 'system' ? 'Service settings' : data ? `${data.period.days ? `Last ${data.period.days} days` : 'All time'} · updated ${dateTime(data.period.to)}` : 'Service insights and settings'}</p>
-              </div>
-              <div className="admin-actions">
-                {(tab === 'overview' || tab === 'people' || tab === 'feedback') && (
-                  <div className="segmented" role="radiogroup" aria-label="Period">
-                    {PERIODS.map((p) => (
-                      <button key={p.value} type="button" role="radio" aria-checked={period === p.value} className={period === p.value ? 'is-on' : ''} onClick={() => changePeriod(p.value)}>{p.label}</button>
-                    ))}
-                  </div>
-                )}
-                <button className="secondary-button" type="button" onClick={() => void load()} disabled={loading} aria-label="Refresh">
-                  <Icon>refresh</Icon><span className="hide-small">Refresh</span>
-                </button>
-                <button className="secondary-button" type="button" onClick={() => void signOut()}>
-                  <Icon>logout</Icon><span className="hide-small">Sign out</span>
-                </button>
-              </div>
-            </div>
-            <nav className="admin-tabs" aria-label="Care Console sections">
-              {TABS.map((t) => (
-                <button key={t.id} type="button" className={tab === t.id ? 'is-on' : ''} aria-current={tab === t.id ? 'page' : undefined} onClick={() => setTab(t.id)}>
-                  <Icon>{t.icon}</Icon>{t.label}
+    <div className="admin-page console">
+      <header className="console-top">
+        <div className="console-top-inner">
+          <a className="console-brand" href="/admin" onClick={(event) => { event.preventDefault(); go('dashboard'); }}>
+            <LogoBadge size={38} />
+            <span><strong>AnyAdvice</strong><small>Care Console</small></span>
+          </a>
+          <nav className="console-nav" aria-label="Care Console sections">
+            {SECTIONS.filter((s) => !s.more).map(navButton)}
+            <Menu label="More sections" className={moreActive ? 'is-on' : ''} button={<><Icon>{moreActive ? meta.icon : 'apps'}</Icon><span>{moreActive ? meta.label : 'More'}</span><Icon>expand_more</Icon></>}>
+              {(close) => SECTIONS.filter((s) => s.more).map((s) => (
+                <button key={s.id} type="button" role="menuitem" className={section === s.id ? 'is-on' : ''} onClick={() => { close(); go(s.id); }}>
+                  <Icon>{s.icon}</Icon><span><strong>{s.label}</strong><small>{s.blurb}</small></span>
                 </button>
               ))}
+            </Menu>
+          </nav>
+          <div className="console-tools">
+            <button type="button" className="console-bell" onClick={() => go('applications')} aria-label={open ? `${open} applications waiting` : 'Applications'} title={open ? `${open} applications waiting` : 'No applications waiting'}>
+              <Icon>notifications</Icon>{open > 0 && <span className="console-dot">{open > 9 ? '9+' : open}</span>}
+            </button>
+            <ThemeToggle className="console-icon" />
+            <Menu label="Account" align="end" className="console-account" button={<><span className="console-avatar"><Icon>admin_panel_settings</Icon></span><span className="console-who"><strong>Admin</strong><small>{status?.totpEnabled ? 'Two-step sign-in on' : 'Care Console'}</small></span><Icon>expand_more</Icon></>}>
+              {(close) => (
+                <>
+                  <button type="button" role="menuitem" onClick={() => { close(); void load(); }}><Icon>refresh</Icon><span><strong>Refresh data</strong><small>{stamp ? `Updated ${ago(new Date(stamp).toISOString())}` : 'Load the latest'}</small></span></button>
+                  <button type="button" role="menuitem" onClick={() => { close(); go('security'); }}><Icon>shield_lock</Icon><span><strong>Security</strong><small>Two-step sign-in and audit log</small></span></button>
+                  <a role="menuitem" href="/"><Icon>open_in_new</Icon><span><strong>Client view</strong><small>The app as people see it</small></span></a>
+                  <button type="button" role="menuitem" className="is-danger" onClick={() => { close(); void signOut(); }}><Icon>logout</Icon><span><strong>Sign out</strong></span></button>
+                </>
+              )}
+            </Menu>
+          </div>
+        </div>
+      </header>
+
+      <main className="console-main viz">
+        <div className="console-head">
+          <div>
+            <nav className="console-crumbs" aria-label="Breadcrumb">
+              <a href="/admin" onClick={(event) => { event.preventDefault(); go('dashboard'); }}>Care Console</a>
+              {section !== 'dashboard' && <><Icon>chevron_right</Icon><span aria-current="page">{meta.label}</span></>}
             </nav>
-            {error && <p className="form-error admin-error" role="alert">{error}</p>}
-            {loading && !data && !status && <div className="admin-loading"><span className="spinner" /> Loading…</div>}
-            {tab === 'overview' && data && <Overview data={data} period={period} />}
-            {tab === 'people' && data && <People data={data} period={period} />}
-            {tab === 'feedback' && data && <Feedback data={data} />}
-            {tab === 'waitlist' && <WaitlistPanel onSignedOut={() => setSignedIn(false)} />}
-            {tab === 'ai' && <AiSettingsPanel onSignedOut={() => setSignedIn(false)} />}
-            {tab === 'system' && status && <SystemPanel status={status} />}
-          </section>
-        )}
+            <h1>{section === 'dashboard' ? greeting() : meta.label}</h1>
+            <p>{section === 'dashboard' ? `${new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Africa/Accra' })} · ${meta.blurb}` : meta.period && data ? `${data.period.days ? `Last ${data.period.days} days` : 'All time'} · updated ${dateTime(data.period.to)}` : meta.blurb}</p>
+          </div>
+          <div className="admin-actions">
+            {meta.period && (
+              <div className="segmented" role="radiogroup" aria-label="Period">
+                {PERIODS.map((p) => (
+                  <button key={p.value} type="button" role="radio" aria-checked={period === p.value} className={period === p.value ? 'is-on' : ''} onClick={() => changePeriod(p.value)}>{p.label}</button>
+                ))}
+              </div>
+            )}
+            <button className="secondary-button" type="button" onClick={() => void load()} disabled={loading} aria-label="Refresh">
+              <Icon>{loading ? 'progress_activity' : 'refresh'}</Icon><span className="hide-small">Refresh</span>
+            </button>
+          </div>
+        </div>
+        {error && <p className="form-error admin-error" role="alert">{error}</p>}
+        <SectionBody
+          section={section} period={period} data={data} dash={dash} status={status} loading={loading} go={go}
+          onSignedOut={() => setSignedIn(false)} onChanged={() => void loadDash()}
+        />
       </main>
       <footer className="site-footer"><span>AnyAdvice Helpline · Care Console</span><a href="/">Back to client view</a></footer>
     </div>
   );
+}
+
+function greeting() {
+  const hour = new Date().getUTCHours(); // Ghana is GMT all year
+  return hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+}
+
+function SectionBody({ section, period, data, dash, status, loading, go, onSignedOut, onChanged }: {
+  section: Section; period: string; data: Analytics | null; dash: Dash | null; status: AdminStatus | null; loading: boolean;
+  go: (section: Section) => void; onSignedOut: () => void; onChanged: () => void;
+}) {
+  const wait = <div className="admin-loading"><span className="spinner" /> Loading…</div>;
+  switch (section) {
+    case 'dashboard': return dash ? <Dashboard dash={dash} status={status} go={go} /> : loading ? wait : <p className="ratings-empty">The dashboard could not be loaded. Try Refresh.</p>;
+    case 'applications': return <ApplicationsPanel onSignedOut={onSignedOut} onChanged={onChanged} />;
+    case 'people': return data ? <People data={data} period={period} /> : wait;
+    case 'waitlist': return <WaitlistPanel onSignedOut={onSignedOut} />;
+    case 'insights': return data ? <Overview data={data} period={period} /> : wait;
+    case 'feedback': return data ? <Feedback data={data} /> : wait;
+    case 'ai': return <AiSettingsPanel onSignedOut={onSignedOut} />;
+    case 'security': return status ? <SecurityPanel status={status} onSignedOut={onSignedOut} /> : wait;
+    case 'system': return status ? <SystemPanel status={status} /> : wait;
+  }
 }
 
 // ── Overview ──────────────────────────────────────────────────────────────────
@@ -1115,5 +1298,554 @@ function WaitlistPanel({ onSignedOut }: { onSignedOut: () => void }) {
         )}
       </section>
     </div>
+  );
+}
+
+// ── Dashboard ─────────────────────────────────────────────────────────────────
+
+type Task = { icon: string; tone: 'info' | 'warn' | 'bad'; title: string; detail?: string; action: string; to: Section };
+
+const STATUS_TONE: Record<ApplicationStatus, string> = Object.fromEntries(APPLICATION_STATUSES.map((s) => [s.id, s.tone])) as Record<ApplicationStatus, string>;
+
+function StatusPill({ status }: { status: ApplicationStatus }) {
+  const s = APPLICATION_STATUSES.find((x) => x.id === status)!;
+  return <span className={`app-status is-${s.tone}`}><Icon>{s.icon}</Icon>{s.label}</span>;
+}
+
+function Dashboard({ dash, status, go }: { dash: Dash; status: AdminStatus | null; go: (section: Section) => void }) {
+  const apps = dash.applications?.stats;
+  const week = dash.week;
+  const tasks: Task[] = [];
+  if (apps && apps.open > 0) {
+    tasks.push({
+      icon: 'how_to_reg', tone: apps.overdue ? 'warn' : 'info',
+      title: `${plural(apps.open, 'application')} to review`,
+      detail: apps.overdue ? `${apps.overdue} waiting more than 7 days` : `${apps.byStatus.new} new · ${apps.byStatus.needs_info} waiting on the applicant`,
+      action: 'Review', to: 'applications',
+    });
+  }
+  if (week && week.kpis.riskSessions > 0) {
+    tasks.push({ icon: 'health_and_safety', tone: 'bad', title: `Crisis support shown ${plural(week.kpis.riskSessions, 'time')} this week`, detail: week.risks.map((r) => `${RISK_LABEL[r.kind] ?? r.kind} ×${r.count}`).join(' · '), action: 'See signals', to: 'insights' });
+  }
+  if (dash.lowRatings.length) {
+    tasks.push({ icon: 'sentiment_dissatisfied', tone: 'warn', title: `${plural(dash.lowRatings.length, 'low rating')} this month`, detail: dash.lowRatings[0].comment ? `“${dash.lowRatings[0].comment.slice(0, 90)}${dash.lowRatings[0].comment.length > 90 ? '…' : ''}”` : undefined, action: 'Read', to: 'feedback' });
+  }
+  for (const item of dash.setup) {
+    tasks.push({ icon: /two-step/i.test(item) ? 'shield_lock' : 'build', tone: 'warn', title: item, action: 'Fix', to: /two-step/i.test(item) ? 'security' : 'system' });
+  }
+
+  const activity = dash.daily.map((d) => ({ label: shortDate(d.date), tip: new Date(`${d.date}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }), values: { talk: d.talk, chat: d.chat, mood: d.mood } }));
+  const signups = (dash.waitlist?.daily ?? []).map((d) => ({ label: shortDate(d.date), values: { client: d.client, professional: d.professional } }));
+  const summary = [
+    apps?.open ? `${plural(apps.open, 'application is', 'applications are')} waiting` : 'no applications are waiting',
+    dash.waitlist ? `${plural(dash.waitlist.last7, 'person', 'people')} joined the waitlist this week` : null,
+    week ? `${plural(week.kpis.sessions, 'session')} so far this week` : null,
+  ].filter(Boolean).join(', ');
+
+  return (
+    <div className="dash">
+      <div className="dash-main">
+        <p className="dash-summary"><Icon>wb_sunny</Icon><span>{summary.charAt(0).toUpperCase() + summary.slice(1)}.</span></p>
+
+        <section className="dash-card">
+          <div className="dash-card-head"><h2>Needs your attention</h2>{tasks.length > 0 && <span className="dash-badge">{tasks.length}</span>}</div>
+          {tasks.length === 0 ? (
+            <div className="dash-clear"><Icon>task_alt</Icon><div><strong>You're all caught up</strong><span>Nothing is waiting. New applications and safety signals show up here.</span></div></div>
+          ) : (
+            <ul className="dash-tasks">
+              {tasks.map((t) => (
+                <li key={t.title} className={`is-${t.tone}`}>
+                  <span className="dash-task-icon"><Icon>{t.icon}</Icon></span>
+                  <span className="dash-task-copy"><strong>{t.title}</strong>{t.detail && <small>{t.detail}</small>}</span>
+                  <button type="button" className="dash-task-action" onClick={() => go(t.to)}>{t.action}<Icon>arrow_forward</Icon></button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <div className="kpi-grid dash-kpis">
+          <button type="button" className="kpi is-link" onClick={() => go('people')}>
+            <span className="kpi-label"><Icon>group</Icon>People this week</span>
+            <strong className="kpi-value">{week?.kpis.users ?? '–'}</strong>
+            <span className="kpi-detail">{week ? `${week.kpis.newUsers} new · ${week.kpis.returningUsers} returning` : 'No data'}</span>
+            {week && <Delta now={week.kpis.users} before={week.previous?.users} />}
+          </button>
+          <button type="button" className="kpi is-link" onClick={() => go('insights')}>
+            <span className="kpi-label"><Icon>forum</Icon>Sessions this week</span>
+            <strong className="kpi-value">{week?.kpis.sessions ?? '–'}</strong>
+            <span className="kpi-detail">{week ? `${week.kpis.talk} voice · ${week.kpis.chat} chat · ${week.kpis.mood} check-ins` : 'No data'}</span>
+            {week && <Delta now={week.kpis.sessions} before={week.previous?.sessions} />}
+          </button>
+          <button type="button" className="kpi is-link" onClick={() => go('waitlist')}>
+            <span className="kpi-label"><Icon>rocket_launch</Icon>On the waitlist</span>
+            <strong className="kpi-value">{dash.waitlist?.total.toLocaleString('en-GB') ?? '–'}</strong>
+            <span className="kpi-detail">{dash.waitlist ? `+${dash.waitlist.last7} this week · ${dash.waitlist.professionals} professionals` : 'No data'}</span>
+            {dash.waitlist && <Delta now={dash.waitlist.last7} before={dash.waitlist.previous7} />}
+          </button>
+          <button type="button" className="kpi is-link" onClick={() => go('feedback')}>
+            <span className="kpi-label"><Icon>star</Icon>Rating this week</span>
+            <strong className="kpi-value">{week?.kpis.ratingAvg === null || !week ? '–' : `${week.kpis.ratingAvg.toFixed(1)} / 5`}</strong>
+            <span className="kpi-detail">{week ? plural(week.kpis.ratingCount, 'rating') : 'No data'}</span>
+            {week && <Delta now={week.kpis.ratingAvg} before={week.previous?.ratingAvg} />}
+          </button>
+        </div>
+
+        <div className="viz-grid-2 dash-charts">
+          <ChartCard title="Last 14 days" subtitle="Voice sessions, text chats and mood check-ins" series={KIND_SERIES} empty={!dash.daily.some((d) => d.talk + d.chat + d.mood)}
+            table={{ columns: ['Date', 'Voice', 'Chat', 'Check-ins'], rows: dash.daily.map((d) => [shortDate(d.date), d.talk, d.chat, d.mood]) }}>
+            <Columns data={activity} series={KIND_SERIES} height={180} xLabel={(label, i) => (i % 3 === 0 ? label : null)} />
+          </ChartCard>
+          <ChartCard title="Waitlist sign-ups" subtitle="Last 14 days" series={ROLE_SERIES} empty={!signups.some((d) => d.values.client + d.values.professional)}
+            table={{ columns: ['Date', 'Looking for support', 'Professionals'], rows: signups.map((d) => [d.label, d.values.client, d.values.professional]) }}>
+            <Columns data={signups} series={ROLE_SERIES} height={180} xLabel={(label, i) => (i % 3 === 0 ? label : null)} />
+          </ChartCard>
+        </div>
+      </div>
+
+      <aside className="dash-side">
+        <section className="dash-card dash-launch">
+          <div className="dash-card-head"><h2>Launch</h2><button type="button" className="dash-link" onClick={() => go('waitlist')}>Change date</button></div>
+          <Countdown launchAt={dash.launchAt} />
+        </section>
+
+        <section className="dash-card">
+          <div className="dash-card-head"><h2>Review pipeline</h2><button type="button" className="dash-link" onClick={() => go('applications')}>Open</button></div>
+          {!apps || apps.total === 0 ? (
+            <p className="dash-empty">No applications yet. Share <a href="/join-as-a-professional" target="_blank" rel="noreferrer">/join-as-a-professional</a> with counsellors and therapists.</p>
+          ) : (
+            <>
+              <ul className="dash-pipeline">
+                {APPLICATION_STATUSES.map((s) => (
+                  <li key={s.id} className={`is-${s.tone}`}>
+                    <span><Icon>{s.icon}</Icon>{s.label}</span>
+                    <span className="dash-pipeline-bar"><span style={{ width: `${(apps.byStatus[s.id] / Math.max(1, apps.total)) * 100}%` }} /></span>
+                    <strong>{apps.byStatus[s.id]}</strong>
+                  </li>
+                ))}
+              </ul>
+              {dash.applications!.waiting.length > 0 && (
+                <ul className="dash-people">
+                  {dash.applications!.waiting.map((a) => (
+                    <li key={a.id}>
+                      <span className="app-avatar" aria-hidden="true">{initials(a.name)}</span>
+                      <span><strong>{a.name}</strong><small>{a.profession} · {flag(a.country)} · {ago(a.createdAt)}</small></span>
+                      <StatusPill status={a.status} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="dash-foot">{apps.medianDaysToDecision === null ? 'No decisions yet.' : `Typical time to a decision: ${apps.medianDaysToDecision} days.`}</p>
+            </>
+          )}
+        </section>
+
+        <section className="dash-card">
+          <div className="dash-card-head"><h2>Quick actions</h2></div>
+          <div className="dash-actions">
+            <button type="button" onClick={() => go('applications')}><Icon>how_to_reg</Icon>Review applications</button>
+            <button type="button" onClick={() => go('insights')}><Icon>auto_awesome</Icon>AI summary</button>
+            <a href="/api/admin/waitlist.csv" download><Icon>download</Icon>Waitlist CSV</a>
+            <a href="/join-as-a-professional" target="_blank" rel="noreferrer"><Icon>link</Icon>Application form</a>
+          </div>
+        </section>
+
+        <section className="dash-card">
+          <div className="dash-card-head"><h2>Recent console activity</h2><button type="button" className="dash-link" onClick={() => go('security')}>Audit log</button></div>
+          {dash.audit.length === 0 ? <p className="dash-empty">Nothing yet.</p> : (
+            <ul className="dash-feed">
+              {dash.audit.map((e) => (
+                <li key={`${e.at}-${e.action}`} className={e.action === 'login_failed' ? 'is-bad' : ''}>
+                  <Icon>{AUDIT[e.action]?.icon ?? 'history'}</Icon>
+                  <span><strong>{AUDIT[e.action]?.label ?? e.action}</strong>{e.target && <small>{e.target}</small>}</span>
+                  <time dateTime={e.at}>{ago(e.at)}</time>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        {status && !status.totpEnabled && (
+          <button type="button" className="dash-nudge" onClick={() => go('security')}>
+            <Icon>shield_lock</Icon><span><strong>Turn on two-step sign-in</strong><small>A code from your phone as well as the password.</small></span><Icon>arrow_forward</Icon>
+          </button>
+        )}
+      </aside>
+    </div>
+  );
+}
+
+const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]!.toUpperCase()).join('');
+
+// ── Applications ──────────────────────────────────────────────────────────────
+
+type AppFilter = 'open' | ApplicationStatus | 'all';
+
+function ApplicationsPanel({ onSignedOut, onChanged }: { onSignedOut: () => void; onChanged: () => void }) {
+  const [list, setList] = useState<Application[] | null>(null);
+  const [stats, setStats] = useState<ApplicationStats | null>(null);
+  const [error, setError] = useState('');
+  const [filter, setFilter] = useState<AppFilter>('open');
+  const [query, setQuery] = useState('');
+  const [profession, setProfession] = useState('');
+  const [selected, setSelected] = useState<string | null>(null);
+
+  const load = async () => {
+    setError('');
+    try {
+      const result = await api<{ applications: Application[]; stats: ApplicationStats }>('/api/admin/applications');
+      setList(result.applications);
+      setStats(result.stats);
+    } catch (err) {
+      if ((err as { signedOut?: boolean }).signedOut) onSignedOut();
+      else setError(err instanceof Error ? err.message : 'Applications could not be loaded.');
+    }
+  };
+  useEffect(() => { void load(); }, []);
+
+  const rows = useMemo(() => {
+    if (!list) return [];
+    const q = query.trim().toLowerCase();
+    return list.filter((a) => (filter === 'all' || (filter === 'open' ? ['new', 'reviewing', 'needs_info'].includes(a.status) : a.status === filter))
+      && (!profession || a.profession === profession)
+      && (!q || `${a.firstName} ${a.lastName} ${a.email} ${a.phone} ${a.registrationNumber ?? ''} ${a.city ?? ''}`.toLowerCase().includes(q)));
+  }, [list, filter, query, profession]);
+
+  const current = list?.find((a) => a.id === selected) ?? null;
+
+  const replace = (next: Application) => {
+    setList((items) => items?.map((a) => (a.id === next.id ? next : a)) ?? null);
+    void load();
+    onChanged();
+  };
+  const removed = (id: string) => {
+    setSelected(null);
+    setList((items) => items?.filter((a) => a.id !== id) ?? null);
+    void load();
+    onChanged();
+  };
+
+  if (error && !list) return <p className="form-error admin-error" role="alert">{error}</p>;
+  if (!list || !stats) return <div className="admin-loading"><span className="spinner" /> Loading applications…</div>;
+
+  const chips: { id: AppFilter; label: string; count: number }[] = [
+    { id: 'open', label: 'To review', count: stats.open },
+    ...APPLICATION_STATUSES.map((s) => ({ id: s.id as AppFilter, label: s.label, count: stats.byStatus[s.id] })),
+    { id: 'all', label: 'All', count: stats.total },
+  ];
+
+  return (
+    <div className={`apps ${current ? 'has-selection' : ''}`}>
+      <div className="kpi-grid apps-kpis">
+        <Kpi icon="pending_actions" label="To review" value={stats.open} detail={stats.overdue ? `${stats.overdue} waiting over 7 days` : 'None overdue'} />
+        <Kpi icon="fiber_new" label="New this week" value={stats.last7} detail={`${stats.total} applications in all`} />
+        <Kpi icon="verified" label="Approved" value={stats.byStatus.approved} detail={`${stats.byStatus.rejected} declined`} />
+        <Kpi icon="timer" label="Time to decision" value={stats.medianDaysToDecision === null ? '–' : `${stats.medianDaysToDecision} d`} detail="Median, applied to decided" />
+      </div>
+
+      <section className="admin-panel apps-panel">
+        <div className="people-tools">
+          <label className="search-field">
+            <Icon>search</Icon>
+            <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search name, email, phone or registration no." aria-label="Search applications" />
+          </label>
+          <select value={profession} onChange={(event) => setProfession(event.target.value)} aria-label="Filter by profession">
+            <option value="">All professions</option>
+            {PROFESSIONS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+          </select>
+          <a className="secondary-button" href="/api/admin/applications.csv" download><Icon>download</Icon>Export CSV</a>
+          <a className="secondary-button" href="/join-as-a-professional" target="_blank" rel="noreferrer"><Icon>open_in_new</Icon>Form</a>
+        </div>
+        <div className="chip-row" role="radiogroup" aria-label="Filter by status">
+          {chips.map((c) => (
+            <button key={c.id} type="button" role="radio" aria-checked={filter === c.id} className={`chip ${filter === c.id ? 'is-on' : ''}`} onClick={() => setFilter(c.id)}>
+              {c.label}<span className="chip-count">{c.count}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="apps-split">
+          <ul className="apps-list" aria-label="Applications">
+            {rows.length === 0 && <li className="ratings-empty">{stats.total === 0 ? 'No applications yet. Share /join-as-a-professional with counsellors and therapists.' : 'No applications match.'}</li>}
+            {rows.map((a) => {
+              const need = requiredChecks(a.profession, a.regulator);
+              const done = need.filter((c) => a.checks.includes(c)).length;
+              const waiting = (Date.now() - Date.parse(a.createdAt)) / 86_400_000;
+              return (
+                <li key={a.id}>
+                  <button type="button" className={`apps-row ${selected === a.id ? 'is-on' : ''}`} aria-pressed={selected === a.id} onClick={() => setSelected(a.id)}>
+                    <span className="app-avatar" aria-hidden="true">{initials(`${a.firstName} ${a.lastName}`)}</span>
+                    <span className="apps-row-main">
+                      <strong>{a.firstName} {a.lastName}</strong>
+                      <small>{a.profession === 'other' ? a.professionOther : labelFor(PROFESSIONS, a.profession)} · {a.yearsExperience} yrs · {flag(a.country)} {a.city ?? countryName(a.country)}</small>
+                      <span className="apps-row-meta">
+                        <StatusPill status={a.status} />
+                        <span className={`apps-checks ${done === need.length ? 'is-done' : ''}`} title="Required checks done"><Icon>fact_check</Icon>{done}/{need.length}</span>
+                        <span className={waiting > 7 && STATUS_TONE[a.status] !== 'good' && STATUS_TONE[a.status] !== 'bad' ? 'is-late' : ''}>{ago(a.createdAt)}</span>
+                      </span>
+                    </span>
+                    <Icon>chevron_right</Icon>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="apps-detail">
+            {current ? (
+              <ApplicationDetail key={current.id} application={current} onBack={() => setSelected(null)} onSaved={replace} onRemoved={removed} onSignedOut={onSignedOut} />
+            ) : (
+              <div className="apps-placeholder"><Icon>touch_app</Icon><strong>Choose an application</strong><span>See their registration, practice and the verification checklist, then decide.</span></div>
+            )}
+          </div>
+        </div>
+      </section>
+      <p className="admin-note"><Icon>info</Icon>No documents are uploaded. Check registration with the regulator yourself, and see ID and certificates on the video interview. Every decision is recorded in the audit log (Security).</p>
+    </div>
+  );
+}
+
+type Decision = null | 'needs_info' | 'approved' | 'rejected';
+
+function ApplicationDetail({ application: a, onBack, onSaved, onRemoved, onSignedOut }: {
+  application: Application; onBack: () => void; onSaved: (next: Application) => void; onRemoved: (id: string) => void; onSignedOut: () => void;
+}) {
+  const [notes, setNotes] = useState(a.notes ?? '');
+  const [decision, setDecision] = useState<Decision>(null);
+  const [message, setMessage] = useState('');
+  const [notify, setNotify] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [ok, setOk] = useState('');
+  const need = requiredChecks(a.profession, a.regulator);
+  const missing = need.filter((c) => !a.checks.includes(c));
+
+  const patch = async (body: Record<string, unknown>, done?: string) => {
+    setBusy(true);
+    setError('');
+    setOk('');
+    try {
+      const result = await api<{ application: Application; emailed: boolean }>(`/api/admin/applications/${a.id}`, { method: 'PATCH', body: JSON.stringify(body) });
+      onSaved(result.application);
+      if (done) setOk(`${done}${result.emailed ? ' The applicant has been emailed.' : ''}`);
+      setDecision(null);
+      setMessage('');
+    } catch (err) {
+      if ((err as { signedOut?: boolean }).signedOut) onSignedOut();
+      else setError(err instanceof Error ? err.message : 'Not saved.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleCheck = (id: VerificationCheck) => void patch({ checks: a.checks.includes(id) ? a.checks.filter((c) => c !== id) : [...a.checks, id] });
+
+  const remove = async () => {
+    if (!window.confirm(`Delete ${a.firstName} ${a.lastName}'s application for good? Use this when they ask for their data to be erased. This can't be undone.`)) return;
+    try {
+      await api(`/api/admin/applications/${a.id}`, { method: 'DELETE' });
+      onRemoved(a.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete.');
+    }
+  };
+
+  const DECISIONS: Record<Exclude<Decision, null>, { title: string; button: string; icon: string; placeholder: string; required: boolean; done: string }> = {
+    needs_info: { title: 'Ask for more information', button: 'Send request', icon: 'help', placeholder: 'e.g. Please reply with your registration number exactly as it appears on your certificate.', required: true, done: 'Marked as needing info.' },
+    approved: { title: 'Approve this application', button: 'Approve', icon: 'verified', placeholder: 'Optional: a personal welcome, or what happens next.', required: false, done: 'Approved.' },
+    rejected: { title: 'Decline this application', button: 'Decline', icon: 'block', placeholder: 'Optional: a short, kind reason. It goes in the email.', required: false, done: 'Declined.' },
+  };
+
+  return (
+    <article className="app-detail">
+      <button type="button" className="app-back" onClick={onBack}><Icon>arrow_back</Icon>All applications</button>
+      <header className="app-head">
+        <span className="app-avatar is-large" aria-hidden="true">{initials(`${a.firstName} ${a.lastName}`)}</span>
+        <div>
+          <h2>{a.firstName} {a.lastName}</h2>
+          <p>{a.profession === 'other' ? a.professionOther : labelFor(PROFESSIONS, a.profession)} · applied {ago(a.createdAt)}</p>
+        </div>
+        <StatusPill status={a.status} />
+      </header>
+
+      <div className="app-contact">
+        <a href={`mailto:${a.email}`}><Icon>mail</Icon>{a.email}</a>
+        <a href={`tel:${a.phone.replace(/\s/g, '')}`}><Icon>call</Icon>{a.phone}</a>
+        <span><Icon>location_on</Icon>{flag(a.country)} {[a.city, countryName(a.country)].filter(Boolean).join(', ')}</span>
+      </div>
+
+      <dl className="app-facts">
+        <div><dt>Registered with</dt><dd>{a.regulatorOther ?? labelFor(REGULATORS, a.regulator)}</dd></div>
+        <div><dt>Registration no.</dt><dd className="is-mono">{a.registrationNumber ?? '–'}</dd></div>
+        <div><dt>Qualification</dt><dd>{labelFor(QUALIFICATIONS, a.qualification)}{a.institution ? `, ${a.institution}` : ''}</dd></div>
+        <div><dt>In practice</dt><dd>{plural(a.yearsExperience, 'year')}</dd></div>
+        <div><dt>Sessions</dt><dd>{a.formats.map((f) => labelFor(SESSION_FORMATS, f)).join(' · ')}</dd></div>
+        <div><dt>Hours</dt><dd>{labelFor(HOURS, a.hours)}</dd></div>
+        <div><dt>Usual fee</dt><dd>{a.fee === undefined ? '–' : `GH₵${a.fee}`}</dd></div>
+        <div><dt>Languages</dt><dd>{a.languages.map((l) => labelFor(LANGUAGES, l)).join(', ')}</dd></div>
+      </dl>
+      <div className="app-tags">{a.specialisms.map((s) => <span key={s}>{labelFor(SPECIALISMS, s)}</span>)}</div>
+      <blockquote className="app-bio">{a.bio}</blockquote>
+      {a.website && <a className="app-web" href={a.website} target="_blank" rel="noopener noreferrer nofollow"><Icon>link</Icon>{a.website.replace(/^https:\/\//, '')}</a>}
+
+      <section className="app-block">
+        <h3><Icon>fact_check</Icon>Verification <span className={missing.length ? 'is-todo' : 'is-done'}>{need.length - missing.length} of {need.length} required done</span></h3>
+        <ul className="app-checks">
+          {VERIFICATION_CHECKS.map((c) => {
+            const required = need.includes(c.id);
+            return (
+              <li key={c.id}>
+                <label className="check-row">
+                  <input type="checkbox" checked={a.checks.includes(c.id)} onChange={() => toggleCheck(c.id)} disabled={busy} />
+                  <span><strong>{c.label}</strong>{required ? <em>Required</em> : <em className="is-optional">Recommended</em>}<small>{c.detail}</small></span>
+                </label>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+      <section className="app-block">
+        <h3><Icon>sticky_note_2</Icon>Private notes</h3>
+        <textarea className="apply-textarea" rows={3} value={notes} onChange={(event) => setNotes(event.target.value.slice(0, 2000))} placeholder="Only reviewers see these. e.g. Register checked 12 Dec, licence valid to 2027." />
+        <button type="button" className="secondary-button" disabled={busy || notes === (a.notes ?? '')} onClick={() => void patch({ notes }, 'Notes saved.')}><Icon>save</Icon>Save notes</button>
+      </section>
+
+      <section className="app-block app-decide">
+        <h3><Icon>gavel</Icon>Decision</h3>
+        {decision ? (
+          <div className="app-decision">
+            <strong>{DECISIONS[decision].title}</strong>
+            <textarea className="apply-textarea" rows={3} value={message} onChange={(event) => setMessage(event.target.value.slice(0, 1000))} placeholder={DECISIONS[decision].placeholder} />
+            <label className="check-row"><input type="checkbox" checked={notify} onChange={(event) => setNotify(event.target.checked)} /><span>Email {a.firstName} about this</span></label>
+            <div className="app-decision-actions">
+              <button type="button" className="secondary-button" onClick={() => setDecision(null)}>Cancel</button>
+              <button type="button" className={`call-button ${decision === 'rejected' ? 'is-danger' : ''}`} disabled={busy || (DECISIONS[decision].required && !message.trim())}
+                onClick={() => void patch({ status: decision, message, notify }, DECISIONS[decision].done)}>
+                <Icon>{DECISIONS[decision].icon}</Icon>{busy ? 'Saving…' : DECISIONS[decision].button}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="app-decide-buttons">
+            {a.status === 'new' && <button type="button" className="secondary-button" disabled={busy} onClick={() => void patch({ status: 'reviewing' }, 'Marked as in review.')}><Icon>manage_search</Icon>Start review</button>}
+            {a.status !== 'needs_info' && a.status !== 'rejected' && <button type="button" className="secondary-button" onClick={() => setDecision('needs_info')}><Icon>help</Icon>Ask for more info</button>}
+            {a.status !== 'approved' && (
+              <button type="button" className="call-button" disabled={missing.length > 0} onClick={() => setDecision('approved')} title={missing.length ? `First confirm: ${missing.map((c) => labelFor(VERIFICATION_CHECKS, c)).join('; ')}` : undefined}>
+                <Icon>verified</Icon>Approve
+              </button>
+            )}
+            {a.status !== 'rejected' && <button type="button" className="secondary-button is-danger" onClick={() => setDecision('rejected')}><Icon>block</Icon>Decline</button>}
+            {(a.status === 'rejected' || a.status === 'approved') && <button type="button" className="secondary-button" disabled={busy} onClick={() => void patch({ status: 'reviewing', notify: false }, 'Reopened.')}><Icon>undo</Icon>Reopen</button>}
+          </div>
+        )}
+        {missing.length > 0 && a.status !== 'approved' && !decision && <p className="app-hint"><Icon>lock</Icon>Approve unlocks when the required checks are ticked.</p>}
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {ok && <p className="form-ok" role="status"><Icon>check_circle</Icon>{ok}</p>}
+      </section>
+
+      <section className="app-block">
+        <h3><Icon>history</Icon>History</h3>
+        <ol className="app-history">
+          {[...a.history].reverse().map((h, i) => (
+            <li key={`${h.at}-${i}`}>
+              <StatusPill status={h.status} />
+              <span><time dateTime={h.at}>{dateTime(h.at)}</time>{h.note && <q>{h.note}</q>}</span>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <button type="button" className="app-delete" onClick={() => void remove()}><Icon>delete</Icon>Delete application (data request)</button>
+    </article>
+  );
+}
+
+// ── Security ──────────────────────────────────────────────────────────────────
+
+const AUDIT: Record<string, { label: string; icon: string; group: 'signin' | 'export' | 'change' | 'apps' }> = {
+  login: { label: 'Signed in', icon: 'login', group: 'signin' },
+  login_failed: { label: 'Failed sign-in', icon: 'gpp_bad', group: 'signin' },
+  logout: { label: 'Signed out', icon: 'logout', group: 'signin' },
+  settings_saved: { label: 'AI settings changed', icon: 'tune', group: 'change' },
+  settings_reset: { label: 'AI settings reset', icon: 'restart_alt', group: 'change' },
+  launch_saved: { label: 'Launch date changed', icon: 'event', group: 'change' },
+  waitlist_removed: { label: 'Removed from waitlist', icon: 'person_remove', group: 'change' },
+  waitlist_exported: { label: 'Waitlist exported', icon: 'download', group: 'export' },
+  sessions_exported: { label: 'Sessions exported', icon: 'download', group: 'export' },
+  applications_exported: { label: 'Applications exported', icon: 'download', group: 'export' },
+  brief_written: { label: 'AI summary written', icon: 'auto_awesome', group: 'change' },
+  application_updated: { label: 'Application updated', icon: 'how_to_reg', group: 'apps' },
+  application_deleted: { label: 'Application deleted', icon: 'delete', group: 'apps' },
+};
+
+function SecurityPanel({ status, onSignedOut }: { status: AdminStatus; onSignedOut: () => void }) {
+  const [entries, setEntries] = useState<AuditEntry[] | null>(null);
+  const [error, setError] = useState('');
+  const [group, setGroup] = useState<'all' | 'signin' | 'export' | 'change' | 'apps'>('all');
+  useEffect(() => {
+    api<{ entries: AuditEntry[] }>('/api/admin/audit').then((r) => setEntries(r.entries)).catch((err: unknown) => {
+      if ((err as { signedOut?: boolean }).signedOut) onSignedOut();
+      else setError(err instanceof Error ? err.message : 'The audit log could not be loaded.');
+    });
+  }, []);
+  const failed24h = entries?.filter((e) => e.action === 'login_failed' && Date.now() - Date.parse(e.at) < 86_400_000).length ?? 0;
+  const shown = (entries ?? []).filter((e) => group === 'all' || AUDIT[e.action]?.group === group);
+
+  return (
+    <>
+      <div className="status-grid">
+        <StatusCard title="Two-step sign-in" icon="phonelink_lock" ok={status.totpEnabled}
+          detail={status.totpEnabled ? 'A code from an authenticator app is needed as well as the password.' : 'Off. Run `npm run admin:2fa`, add the key to your authenticator app, and set ADMIN_TOTP_SECRET on the server.'} />
+        <StatusCard title="Admin password" icon="password" ok={status.adminPasswordLength >= 16}
+          detail={status.adminPasswordLength >= 16 ? `${status.adminPasswordLength} characters. Changing it signs everyone out.` : `${status.adminPasswordLength} characters. Use 16 or more (a passphrase of 4–5 random words). Changing it signs everyone out.`} />
+        <StatusCard title="Sign-in protection" icon="lock_clock" ok={status.sessionSecretConfigured}
+          detail="5 tries per 15 minutes per connection · sessions end after 8 hours · signing out ends the session on the server · cookie is HttpOnly, SameSite=Strict, __Host- on HTTPS." />
+        <StatusCard title="Browser protections" icon="security" ok
+          detail="Content-Security-Policy, HSTS, no framing, nosniff, strict referrer, camera and microphone for this site only, cross-site writes refused." />
+        <StatusCard title="Database access" icon="database" ok={status.storage === 'supabase' && status.databaseOk === true}
+          detail={status.storage === 'supabase' ? (status.databaseOk ? 'Row Level Security on every table; the browser key can only reach a person\'s own backed-up check-ins.' : 'Run the migrations in supabase/migrations (see System).') : 'Local files: fine for testing, but set up Supabase before real data.'} />
+        <StatusCard title="Alerts for new applications" icon="notifications_active" ok={status.adminAlerts}
+          detail={status.adminAlerts ? 'The team is emailed (without applicant details) when someone applies.' : 'Optional: set ADMIN_NOTIFY_EMAIL to be emailed when someone applies.'} />
+      </div>
+
+      {failed24h >= 3 && <p className="form-error admin-error" role="alert"><Icon>gpp_bad</Icon> {failed24h} failed sign-ins in the last 24 hours. If that wasn't you, change ADMIN_PASSWORD and turn on two-step sign-in.</p>}
+
+      <section className="admin-panel">
+        <div className="panel-heading"><span className="panel-icon"><Icon>receipt_long</Icon></span><div><h2>Audit log</h2><p>Sign-ins, exports, changes and decisions. It can't be edited; entries are kept for two years.</p></div></div>
+        <div className="chip-row" role="radiogroup" aria-label="Filter the audit log">
+          {([['all', 'Everything'], ['signin', 'Sign-ins'], ['apps', 'Applications'], ['export', 'Exports'], ['change', 'Changes']] as const).map(([id, label]) => (
+            <button key={id} type="button" role="radio" aria-checked={group === id} className={`chip ${group === id ? 'is-on' : ''}`} onClick={() => setGroup(id)}>{label}</button>
+          ))}
+        </div>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {!entries && !error ? <div className="admin-loading"><span className="spinner" /> Loading…</div> : shown.length === 0 ? <p className="ratings-empty">Nothing here yet.</p> : (
+          <div className="people-table-wrap">
+            <table className="people-table audit-table">
+              <thead><tr><th scope="col">When</th><th scope="col">What</th><th scope="col" className="hide-small">Details</th><th scope="col" className="hide-small">From</th></tr></thead>
+              <tbody>
+                {shown.map((e, i) => (
+                  <tr key={`${e.at}-${i}`} className={e.action === 'login_failed' ? 'is-bad' : ''}>
+                    <td><time dateTime={e.at} title={dateTime(e.at)}>{ago(e.at)}</time></td>
+                    <th scope="row"><span className="audit-what"><Icon>{AUDIT[e.action]?.icon ?? 'history'}</Icon>{AUDIT[e.action]?.label ?? e.action}</span>{e.target && <small>{e.target}</small>}</th>
+                    <td className="hide-small"><small>{e.detail ?? '–'}</small></td>
+                    <td className="hide-small"><small className="is-mono">{e.ip ?? '–'}</small></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="admin-note"><Icon>info</Icon>IP addresses are shortened (the last part is dropped). Conversations are never logged.</p>
+      </section>
+
+      <section className="admin-panel checklist-panel">
+        <div className="panel-heading"><span className="panel-icon"><Icon>checklist</Icon></span><div><h2>Keep the accounts around the app safe too</h2><p>Most breaches start with a stolen password elsewhere (see docs/SECURITY.md)</p></div></div>
+        <ul className="checklist">
+          <li><Icon>check_circle</Icon><span><strong>Two-step sign-in everywhere.</strong> GitHub, Render, Supabase, Google (Gemini key), Mailtrap and your email.</span></li>
+          <li><Icon>check_circle</Icon><span><strong>Secrets only in Render's Environment.</strong> Never in git, chat or email. Rotate a key straight away if it leaks.</span></li>
+          <li><Icon>check_circle</Icon><span><strong>Spending caps.</strong> Set a budget alert on the Gemini key so abuse can't run up a bill.</span></li>
+          <li><Icon>check_circle</Icon><span><strong>Backups.</strong> Export the waitlist and applications regularly until Supabase backups are on a paid plan.</span></li>
+        </ul>
+      </section>
+    </>
   );
 }

@@ -56,7 +56,7 @@ const clean = (value: unknown, max: number) => (typeof value === 'string' ? valu
  * `phone` (the number, first 0 dropped), or a number typed with its own +code.
  * '' when left blank, null when it can't be a number.
  */
-function parsePhone(input: Record<string, unknown>, country: string): string | null {
+export function parsePhone(input: Record<string, unknown>, country: string): string | null {
   const raw = clean(input.phone, 22);
   if (!raw) return '';
   if (!isPhone(raw)) return null;

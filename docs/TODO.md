@@ -1,6 +1,6 @@
 # TODO and code review notes
 
-Last full review: 8 December 2026. `TODO(launch)` comments in the code point here.
+Last full review: 8 December 2026. Security review: 10 December 2026 ([SECURITY.md](SECURITY.md)). `TODO(launch)` comments in the code point here.
 
 ## Fixed in this review
 
@@ -41,6 +41,13 @@ Last full review: 8 December 2026. `TODO(launch)` comments in the code point her
 - [ ] Consider checking Ayuda's own words (not just the person's) for unsafe content.
 - [ ] Delete one-email-per-session records after 30 days.
 
+### Check-in backup (on by default)
+
+- [ ] **Supabase settings:** turn on **Allow anonymous sign-ins** and add `{{ .Token }}` to the **Change Email Address** template (see the README). Until then backup only starts when someone signs in with their email.
+- [ ] **Lawyer to confirm** that backing up mood check-ins by default (with a clear notice and an off switch, instead of asking first) is acceptable for health-related data under Act 843, or whether an explicit opt-in is needed. The policy text (`shared/policy.ts`, data section) now describes it; bump the policy version when it's approved.
+- [ ] Clean up abandoned anonymous backups: for example monthly, delete anonymous users (and, through the cascade, their check-ins) not seen for 12 months: `delete from auth.users where is_anonymous and coalesce(last_sign_in_at, created_at) < now() - interval '12 months';` (anonymous sessions refresh without a new sign-in, so check `auth.sessions.updated_at` first and keep users with a recent session).
+- [ ] CAPTCHA (Cloudflare Turnstile) on anonymous sign-ins if bots start creating accounts.
+
 ### Analytics and data
 
 - [ ] **Run the analytics migration** (`supabase/migrations/20261208000000_analytics.sql`) in Supabase. Until then, usage records and settings can't be saved there.
@@ -60,6 +67,25 @@ Last full review: 8 December 2026. `TODO(launch)` comments in the code point her
 - [ ] Lawyer to confirm the consent wording, whether double opt-in is needed, and how long to keep the list after launch (suggest: delete 6 months after launch unless the person signs up).
 - [ ] Verify professionals' registration with the Ghana Psychology Council before onboarding; the waitlist answer is self-reported.
 - [ ] When the app is in the stores, set `APP_STORE_URL` / `PLAY_STORE_URL` in `shared/brand.ts`; the waitlist prompts switch to store buttons. Then email the list (export CSV from the Care Console).
+
+### Professional applications (`/join-as-a-professional`)
+
+- [ ] **Run the migration** `supabase/migrations/20261210000000_professionals_and_security.sql` in Supabase (professional applications and the audit log). Until then they go to local files that are lost on restart.
+- [ ] **Check the regulators list** in `shared/professionals.ts` (Ghana Psychology Council, Medical and Dental Council, Nursing and Midwifery Council) with the clinical lead, and how social workers and coaches should be verified. Coaches with no regulator skip the registration check.
+- [ ] Write the reviewer's guide: how to look up each register, what the interview must cover (approach, boundaries, crisis handling), the references you need, and who signs off an approval.
+- [ ] Agree the safeguarding agreement professionals sign, and keep the signed copy outside this app.
+- [ ] Retention: delete declined applications after 6 months and others 6 months after the person leaves (suggested); **Delete** in the Care Console handles one-off requests.
+- [ ] Approved professionals are not yet added to the app's directory automatically; for now copy them into the platform by hand.
+
+### Security (see [SECURITY.md](SECURITY.md))
+
+- [ ] Set `ADMIN_TOTP_SECRET` (`npm run admin:2fa`) and an `ADMIN_PASSWORD` of 16+ characters on Render.
+- [ ] Turn on two-step sign-in for GitHub, Render, Supabase, Google (Gemini key), Mailtrap and the domain registrar.
+- [ ] Set a budget alert and quota on the Gemini API key.
+- [ ] Turn on GitHub secret scanning, push protection and Dependabot alerts.
+- [ ] SPF, DKIM and DMARC for the sending domain.
+- [ ] Replace the personal email in `.env.example` (VAPID comment) with a placeholder if the repository is or becomes public.
+- [ ] Before real clinical use: an independent penetration test, and move off free tiers (backups, no sleeping).
 
 ### Engineering
 

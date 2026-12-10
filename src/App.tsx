@@ -4,6 +4,7 @@
  *   /rate   rating page opened from the session email
  *   /safeguarding  the safeguarding policy and terms of use (also opens as a modal in the app)
  *   /waitlist  join the AnyAdvice app waitlist (also opens as a sheet from Mood, Talk and counsellors)
+ *   /join-as-a-professional  counsellors, psychologists and other professionals apply to offer sessions (ApplyPage)
  *   /       the mood check-in (MoodPage), the first home tab and the default page
  *           (/mood also opens it, for older links and reminder notifications)
  *   /talk   the voice/video session with Ayuda (VoicePage), the second tab
@@ -14,6 +15,7 @@ import { MoodPage } from './MoodPage';
 import { PolicyPage } from './Policy';
 import { RatePage } from './RatePage';
 import { AdminPage } from './admin/AdminPage';
+import { ApplyPage } from './ApplyPage';
 import { AppTabs, useTheme, type AppTab } from './ui';
 import { VoicePage, type PendingCheckIn } from './VoicePage';
 import { WaitlistHost, WaitlistPage } from './Waitlist';
@@ -81,5 +83,6 @@ export default function App() {
   if (path.startsWith('/rate')) return <RatePage />;
   if (path.startsWith('/safeguarding')) return <PolicyPage />;
   if (path.startsWith('/waitlist')) return <WaitlistPage />;
+  if (path.startsWith('/join-as-a-professional') || path.startsWith('/apply')) return <ApplyPage />;
   return <Home />;
 }

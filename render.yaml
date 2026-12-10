@@ -31,7 +31,7 @@ services:
         generateValue: true
 
       # Required.
-      - key: ADMIN_PASSWORD # the Care Console (/admin) password; use a long one
+      - key: ADMIN_PASSWORD # the Care Console (/admin) password; 16+ characters (a passphrase)
         sync: false
       - key: SUPABASE_URL # Supabase → Project Settings → API
         sync: false
@@ -43,6 +43,10 @@ services:
         sync: false
 
       # Optional: leave blank to skip.
+      - key: ADMIN_TOTP_SECRET # two-step sign-in for /admin (strongly recommended): npm run admin:2fa
+        sync: false
+      - key: ADMIN_NOTIFY_EMAIL # emailed (no applicant details) when a professional applies
+        sync: false
       - key: MAILTRAP_API_TOKEN # without it, no emails are sent
         sync: false
       - key: MAILTRAP_SENDER_EMAIL # the demo sender only delivers to your own Mailtrap address

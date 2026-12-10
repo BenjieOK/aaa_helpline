@@ -38,15 +38,23 @@ import {
   getAdminCookie,
   isAdminConfigured,
   isValidAdminCookie,
+  revokeAdminCookie,
   verifyPassword,
 } from './admin-session.js';
+import { audit, readAudit } from './audit.js';
+import { contentSecurityPolicy, inlineScriptHashes, requireJsonBody, sameOriginWrites, securityHeaders } from './security.js';
+import { isTotpEnabled, verifyTotp } from './totp.js';
+import {
+  applicationStats, applyReview, deleteApplication, findApplication, parseApplication, parseReview, readApplications, saveApplication, submitApplication,
+} from './professionals.js';
+import { HOURS, LANGUAGES, PROFESSIONS, QUALIFICATIONS, REGULATORS, SESSION_FORMATS, SPECIALISMS, VERIFICATION_CHECKS, APPLICATION_STATUSES, labelFor } from '../shared/professionals.js';
 import { counsellorsById } from '../shared/counsellors.js';
 import { createLiveToken } from './live.js';
 import { getSettings, listModels, parseSettings, resetSettings, saveSettings, VOICES, defaultSettings } from './settings.js';
 import { forgetEmail, parseActivity, readActivity, saveActivity } from './activity.js';
 import { computeAnalytics } from './analytics.js';
 import { writeAdminBrief } from './admin-summary.js';
-import { buildSessionEmail, buildWaitlistEmail, emailProvider, isEmailConfigured, parseTranscript, sendEmail } from './mail.js';
+import { buildApplicationAlertEmail, buildApplicationEmail, buildSessionEmail, buildWaitlistEmail, emailProvider, isEmailConfigured, parseTranscript, sendEmail } from './mail.js';
 import { countryName } from '../shared/countries.js';
 import { countStart, getLaunch, joinWaitlist, leaveWaitlist, parseDetails, parseJoin, parseLaunch, readWaitlist, saveLaunch, updateWaitlist, waitlistCount, waitlistStats } from './waitlist.js';
 import {
@@ -74,6 +82,14 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 if (isProduction) app.set('trust proxy', 1);
 app.disable('x-powered-by');
+
+/* Security headers on every response (CSP, HSTS, no framing...) and no cross-site writes. See security.ts. */
+const clientDirectory = resolve(process.cwd(), 'dist/client');
+app.use(securityHeaders({
+  csp: contentSecurityPolicy({ scriptHashes: inlineScriptHashes(resolve(clientDirectory, 'index.html')), supabaseUrl: process.env.SUPABASE_URL, production: isProduction }),
+  production: isProduction,
+}));
+app.use(sameOriginWrites({ exempt: ['/api/reminders/run'], allowedOrigins: process.env.PUBLIC_URL ? [process.env.PUBLIC_URL.replace(/\/$/, '')] : [] }));
 // Small request bodies everywhere, except the session email, which can carry a
 // long transcript (parseTranscript allows up to 100,000 characters).
 const SESSION_EMAIL_PATH = '/api/session/email';
@@ -169,6 +185,12 @@ const loginLimiter = rateLimit({
   message: { error: 'Too many sign-in attempts. Please wait 15 minutes before trying again.' },
 });
 
+/* Care Console requests: JSON bodies only, and never cached by the browser or a proxy. */
+app.use('/api/admin', requireJsonBody, (_request, response, next) => {
+  response.setHeader('Cache-Control', 'no-store');
+  next();
+});
+
 /** True when the request carries a valid, unexpired Care Console cookie. */
 function hasAdminSession(request: Request): boolean {
   return isAdminConfigured()
@@ -183,18 +205,11 @@ function requireAdmin(request: Request, response: Response, next: NextFunction):
   next();
 }
 
-/** Readiness check for hosting. Reports what is configured, never the values. */
-app.get('/api/health', async (_request, response) => {
-  const storage = storageProvider();
-  const database = storage === 'supabase' ? await checkDatabase() : null;
-  response.json({
-    ok: true,
-    voiceConfigured: Boolean(process.env.GEMINI_API_KEY),
-    nvidiaConfigured: Boolean(process.env.NIM_API_KEY),
-    storage,
-    databaseOk: database ? database.ok : null,
-    syncAvailable: publicSupabaseConfig() !== null,
-  });
+/** Readiness check for hosting (Render health check). */
+app.get('/api/health', (_request, response) => {
+  // Public, so it says only that the server is up. The details are in the Care Console (System).
+  response.setHeader('Cache-Control', 'no-store');
+  response.json({ ok: true });
 });
 
 /**
@@ -657,17 +672,25 @@ app.post('/api/account/delete', reminderLimiter, async (request, response) => {
 });
 
 /* Care Console sign-in, status and sign-out. */
-app.post('/api/admin/login', loginLimiter, (request, response) => {
+/** Whether sign-in also asks for an authenticator code. */
+app.get('/api/admin/login-info', (_request, response) => {
+  response.json({ configured: isAdminConfigured(), totp: isTotpEnabled() });
+});
+
+app.post('/api/admin/login', loginLimiter, async (request, response) => {
   if (!isAdminConfigured()) {
     response.status(503).json({ error: 'Admin sign-in is not configured. Set an ADMIN_PASSWORD of at least 12 characters and a SESSION_SECRET of at least 32 characters on the server.' });
     return;
   }
-
-  if (!verifyPassword(request.body?.password)) {
-    response.status(401).json({ error: 'That password did not match. Please try again.' });
+  // Check both before answering, so the reply doesn't say which one was wrong.
+  const passwordOk = verifyPassword(request.body?.password);
+  const codeOk = !isTotpEnabled() || (passwordOk && verifyTotp(request.body?.code));
+  if (!passwordOk || !codeOk) {
+    await audit('login_failed', { ip: request.ip, detail: isTotpEnabled() ? 'password or code' : 'password' });
+    response.status(401).json({ error: isTotpEnabled() ? 'That password or code did not match. Please try again.' : 'That password did not match. Please try again.' });
     return;
   }
-
+  await audit('login', { ip: request.ip, detail: isTotpEnabled() ? 'password + code' : 'password' });
   response.setHeader('Set-Cookie', adminCookieHeader(createAdminCookie(SESSION_SECRET), isProduction));
   response.json({ authenticated: true });
 });
@@ -701,6 +724,10 @@ app.get('/api/admin/status', requireAdmin, async (_request, response) => {
     model: settings.nimModel,
     adminConfigured: Boolean(process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.length >= 12),
     sessionSecretConfigured: SESSION_SECRET.length >= 32,
+    totpEnabled: isTotpEnabled(),
+    adminPasswordLength: process.env.ADMIN_PASSWORD?.length ?? 0,
+    publicUrl: Boolean(process.env.PUBLIC_URL),
+    adminAlerts: Boolean(process.env.ADMIN_NOTIFY_EMAIL),
     conversationStorage: 'Not stored',
   });
 });
@@ -737,6 +764,7 @@ app.post('/api/admin/analytics/summary', requireAdmin, adminAiLimiter, async (re
       return;
     }
     const brief = await writeAdminBrief(analytics, process.env.GEMINI_API_KEY, (await getSettings()).insightsModel);
+    await audit('brief_written', { ip: request.ip });
     response.json({ ...brief, at: new Date().toISOString() });
   } catch (error) {
     console.error('Admin summary failed:', error instanceof Error ? error.message : error);
@@ -744,24 +772,26 @@ app.post('/api/admin/analytics/summary', requireAdmin, adminAiLimiter, async (re
   }
 });
 
+/** One CSV cell: always quoted, and a leading = + - @ tab or return is neutralised so spreadsheets don't run it as a formula. */
+function csvCell(value: unknown): string {
+  const text = value === undefined || value === null ? '' : String(value);
+  return `"${(/^[=+\-@\t\r]/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`;
+}
+
 /** Every session in the period as a spreadsheet (CSV). */
 app.get('/api/admin/sessions.csv', requireAdmin, async (request, response) => {
   try {
     const analytics = await loadAnalytics(periodDays(request.query.days));
-    const cell = (value: unknown) => {
-      const text = value === undefined || value === null ? '' : String(value);
-      // Quote everything, and stop spreadsheet formulas.
-      return `"${(/^[=+\-@]/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`;
-    };
     const lines = [['user', 'started_at', 'type', 'duration_sec', 'topic', 'mood', 'triggers', 'turns', 'counsellors_suggested', 'risk_flag', 'rating', 'review'].join(',')];
     for (const user of analytics.users) {
       for (const s of user.history) {
         if (analytics.period.from && s.startedAt < analytics.period.from) continue;
-        lines.push([user.label, s.startedAt, s.kind, s.durationSec, s.topic, s.mood, s.triggers?.join('; '), s.turns, s.counsellors, s.risk, s.rating, s.comment].map(cell).join(','));
+        lines.push([user.label, s.startedAt, s.kind, s.durationSec, s.topic, s.mood, s.triggers?.join('; '), s.turns, s.counsellors, s.risk, s.rating, s.comment].map(csvCell).join(','));
       }
     }
     response.setHeader('Content-Type', 'text/csv; charset=utf-8');
     response.setHeader('Content-Disposition', `attachment; filename="anyadvice-sessions-${new Date().toISOString().slice(0, 10)}.csv"`);
+    await audit('sessions_exported', { ip: request.ip, detail: `${lines.length - 1} rows` });
     response.setHeader('Cache-Control', 'no-store');
     response.send(`\uFEFF${lines.join('\r\n')}`);
   } catch (error) {
@@ -787,13 +817,9 @@ app.get('/api/admin/waitlist', requireAdmin, async (_request, response) => {
   }
 });
 
-app.get('/api/admin/waitlist.csv', requireAdmin, async (_request, response) => {
+app.get('/api/admin/waitlist.csv', requireAdmin, async (request, response) => {
   try {
     const { entries } = await loadWaitlist();
-    const cell = (value: unknown) => {
-      const text = value === undefined || value === null ? '' : String(value);
-      return `"${(/^[=+\-@]/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`;
-    };
     const start = countStart();
     const lines = [['signup', 'place_shown', 'joined_at', 'first_name', 'last_name', 'country', 'email', 'phone', 'role', 'source', 'interests', 'formats', 'frequency', 'payment', 'budget_or_fee_ghs', 'age', 'heard_from', 'licence', 'notes', 'survey_at', 'used_talk_or_mood', 'sessions'].join(',')];
     for (const e of [...entries].reverse()) {
@@ -801,10 +827,11 @@ app.get('/api/admin/waitlist.csv', requireAdmin, async (_request, response) => {
         e.position, e.position + start, e.joinedAt, e.firstName, e.lastName, countryName(e.country), e.email, e.phone, e.role, WAITLIST_SOURCES[e.source], e.interests.map(interestLabel).join('; '), e.formats.map(waitlistFormatLabel).join('; '),
         labelOf(WAITLIST_FREQUENCY, e.frequency), labelOf(WAITLIST_PAYMENT, e.payment), e.budget && budgetLabel(e.budget), labelOf(WAITLIST_AGES, e.age), labelOf(WAITLIST_HEARD, e.heard),
         e.licence && licenceLabel(e.licence), e.notes, e.surveyAt, e.usedApp ? 'yes' : 'no', e.sessions,
-      ].map(cell).join(','));
+      ].map(csvCell).join(','));
     }
     response.setHeader('Content-Type', 'text/csv; charset=utf-8');
     response.setHeader('Content-Disposition', `attachment; filename="anyadvice-waitlist-${new Date().toISOString().slice(0, 10)}.csv"`);
+    await audit('waitlist_exported', { ip: request.ip, detail: `${lines.length - 1} rows` });
     response.setHeader('Cache-Control', 'no-store');
     response.send(`﻿${lines.join('\r\n')}`);
   } catch (error) {
@@ -822,7 +849,9 @@ app.put('/api/admin/waitlist/launch', requireAdmin, async (request, response) =>
     return;
   }
   try {
-    response.json({ launchAt: await saveLaunch(launchAt) });
+    const saved = await saveLaunch(launchAt);
+    await audit('launch_saved', { ip: request.ip, detail: saved ?? 'cleared' });
+    response.json({ launchAt: saved });
   } catch (error) {
     console.error('Saving launch date failed:', error instanceof Error ? error.message : error);
     response.status(503).json({ error: 'Not saved. If you use Supabase, run supabase/migrations/20261208000000_analytics.sql.' });
@@ -837,11 +866,208 @@ app.delete('/api/admin/waitlist', requireAdmin, async (request, response) => {
     return;
   }
   try {
-    response.json({ removed: await leaveWaitlist(email) });
+    const removed = await leaveWaitlist(email);
+    if (removed) await audit('waitlist_removed', { ip: request.ip, target: email });
+    response.json({ removed });
   } catch (error) {
     console.error('Waitlist remove failed:', error instanceof Error ? error.message : error);
     response.status(503).json({ error: 'Could not remove.' });
   }
+});
+
+/* ── Professionals who apply to offer sessions (professionals.ts) ───────── */
+
+const applyLimiter = rateLimit({
+  windowMs: 60 * 60_000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many applications from this connection. Please try again later.' },
+});
+
+/** Logs an applications error; when the table is missing, says how to create it. */
+function logApplicationError(what: string, error: unknown) {
+  const message = error instanceof Error ? error.message : 'Unknown error';
+  console.error(`${what}:`, message);
+  if (/schema cache|does not exist|relation .*professional_applications/i.test(message)) {
+    console.error('  → The applications table is missing. In Supabase, open SQL Editor, run supabase/migrations/20261210000000_professionals_and_security.sql.');
+  }
+}
+
+/** The public application form at /join-as-a-professional. */
+app.post('/api/professionals/apply', applyLimiter, async (request, response) => {
+  const body = (request.body ?? {}) as Record<string, unknown>;
+  const thanks = { received: true };
+  // A hidden field people never see; bots fill it in.
+  if (typeof body.website2 === 'string' && body.website2.trim()) {
+    response.json(thanks);
+    return;
+  }
+  const application = parseApplication(body);
+  if ('error' in application) {
+    response.status(400).json({ error: application.error });
+    return;
+  }
+  try {
+    const { duplicate } = await submitApplication(application);
+    // The same reply either way, so the form can't be used to find out who has applied.
+    if (!duplicate) {
+      const origin = publicOrigin(request);
+      if (isEmailConfigured() || !isProduction) {
+        await sendEmail({ to: application.email, ...buildApplicationEmail('received', { firstName: application.firstName, policyUrl: `${origin}/safeguarding` }), category: 'Applications' })
+          .catch((error: unknown) => console.error('Application email failed:', error instanceof Error ? error.message : 'Unknown error'));
+        const alertTo = process.env.ADMIN_NOTIFY_EMAIL?.trim();
+        if (alertTo && EMAIL_PATTERN.test(alertTo)) {
+          const open = applicationStats(await readApplications().catch(() => [])).open;
+          await sendEmail({ to: alertTo, ...buildApplicationAlertEmail({ profession: labelFor(PROFESSIONS, application.profession), consoleUrl: `${origin}/admin`, open }), category: 'Applications' })
+            .catch((error: unknown) => console.error('Application alert failed:', error instanceof Error ? error.message : 'Unknown error'));
+        }
+      }
+    }
+    response.json(thanks);
+  } catch (error) {
+    logApplicationError('Saving application failed', error);
+    response.status(503).json({ error: "We couldn't save your application just now. Please try again in a moment." });
+  }
+});
+
+app.get('/api/admin/applications', requireAdmin, async (_request, response) => {
+  try {
+    const list = await readApplications();
+    response.json({ applications: list, stats: applicationStats(list) });
+  } catch (error) {
+    logApplicationError('Reading applications failed', error);
+    response.status(503).json({ error: 'Applications could not be loaded. If you use Supabase, run supabase/migrations/20261210000000_professionals_and_security.sql.' });
+  }
+});
+
+/** Review: status, verification checks, private notes; emails the applicant on a decision. */
+app.patch('/api/admin/applications/:id', requireAdmin, async (request, response) => {
+  const change = parseReview(request.body);
+  if ('error' in change) {
+    response.status(400).json({ error: change.error });
+    return;
+  }
+  try {
+    const current = await findApplication(String(request.params.id));
+    if (!current) {
+      response.status(404).json({ error: 'That application no longer exists.' });
+      return;
+    }
+    const next = applyReview(current, change);
+    if ('error' in next) {
+      response.status(400).json({ error: next.error });
+      return;
+    }
+    await saveApplication(next);
+    const statusChanged = next.status !== current.status;
+    let emailed = false;
+    if (statusChanged && change.notify && (next.status === 'needs_info' || next.status === 'approved' || next.status === 'rejected') && (isEmailConfigured() || !isProduction)) {
+      try {
+        await sendEmail({ to: next.email, ...buildApplicationEmail(next.status, { firstName: next.firstName, message: change.message, policyUrl: `${publicOrigin(request)}/safeguarding` }), category: 'Applications' });
+        emailed = true;
+      } catch (error) {
+        console.error('Application status email failed:', error instanceof Error ? error.message : 'Unknown error');
+      }
+    }
+    const what = [
+      statusChanged && `status ${current.status} → ${next.status}${emailed ? ' (emailed)' : ''}`,
+      change.checks && `checks: ${next.checks.join(', ') || 'none'}`,
+      change.notes !== undefined && 'notes edited',
+    ].filter(Boolean).join('; ');
+    await audit('application_updated', { ip: request.ip, target: `${next.firstName} ${next.lastName} (${next.id.slice(0, 8)})`, detail: what });
+    response.json({ application: next, emailed });
+  } catch (error) {
+    logApplicationError('Updating application failed', error);
+    response.status(503).json({ error: 'Not saved. Please try again.' });
+  }
+});
+
+/** Erases an application (for example when the person asks under data protection law). */
+app.delete('/api/admin/applications/:id', requireAdmin, async (request, response) => {
+  try {
+    const current = await findApplication(String(request.params.id));
+    const removed = current ? await deleteApplication(current.id) : false;
+    if (removed && current) await audit('application_deleted', { ip: request.ip, target: `${current.firstName} ${current.lastName} (${current.id.slice(0, 8)})` });
+    response.json({ removed });
+  } catch (error) {
+    logApplicationError('Deleting application failed', error);
+    response.status(503).json({ error: 'Could not delete. Please try again.' });
+  }
+});
+
+app.get('/api/admin/applications.csv', requireAdmin, async (request, response) => {
+  try {
+    const list = await readApplications();
+    const lines = [['applied_at', 'status', 'first_name', 'last_name', 'email', 'phone', 'country', 'city', 'profession', 'regulator', 'registration_number', 'qualification', 'institution', 'years_experience', 'specialisms', 'languages', 'formats', 'hours', 'fee_ghs', 'website', 'checks', 'updated_at'].join(',')];
+    for (const a of list) {
+      lines.push([
+        a.createdAt, labelFor(APPLICATION_STATUSES, a.status), a.firstName, a.lastName, a.email, a.phone, countryName(a.country), a.city,
+        a.profession === 'other' ? a.professionOther : labelFor(PROFESSIONS, a.profession), a.regulatorOther ?? labelFor(REGULATORS, a.regulator), a.registrationNumber,
+        labelFor(QUALIFICATIONS, a.qualification), a.institution, a.yearsExperience, a.specialisms.map((x) => labelFor(SPECIALISMS, x)).join('; '),
+        a.languages.map((x) => labelFor(LANGUAGES, x)).join('; '), a.formats.map((x) => labelFor(SESSION_FORMATS, x)).join('; '), labelFor(HOURS, a.hours), a.fee,
+        a.website, a.checks.map((x) => labelFor(VERIFICATION_CHECKS, x)).join('; '), a.updatedAt,
+      ].map(csvCell).join(','));
+    }
+    response.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    response.setHeader('Content-Disposition', `attachment; filename="anyadvice-applications-${new Date().toISOString().slice(0, 10)}.csv"`);
+    await audit('applications_exported', { ip: request.ip, detail: `${list.length} rows` });
+    response.send(`\uFEFF${lines.join('\r\n')}`);
+  } catch (error) {
+    logApplicationError('Applications CSV failed', error);
+    response.status(503).json({ error: 'The export could not be created.' });
+  }
+});
+
+/** The Care Console's own activity: sign-ins, exports, changes and decisions. */
+app.get('/api/admin/audit', requireAdmin, async (_request, response) => {
+  try {
+    response.json({ entries: await readAudit(300) });
+  } catch (error) {
+    console.error('Reading audit log failed:', error instanceof Error ? error.message : error);
+    response.status(503).json({ error: 'The audit log could not be loaded. If you use Supabase, run supabase/migrations/20261210000000_professionals_and_security.sql.' });
+  }
+});
+
+/**
+ * Everything the Dashboard needs in one call: this week against last week,
+ * the last 14 days, the waitlist, applications waiting, low ratings, recent
+ * Care Console activity and anything that needs setting up.
+ */
+app.get('/api/admin/dashboard', requireAdmin, async (_request, response) => {
+  const settled = async <T,>(work: Promise<T>): Promise<T | null> => work.catch((error: unknown) => {
+    console.error('Dashboard part failed:', error instanceof Error ? error.message : error);
+    return null;
+  });
+  const [activities, ratings, waitlist, applications, auditLog, launchAt] = await Promise.all([
+    settled(readActivity()), settled(readRatings()), settled(loadWaitlist()), settled(readApplications()), settled(readAudit(8)), settled(getLaunch()),
+  ]);
+  const week = activities && ratings ? computeAnalytics(activities, ratings, 7) : null;
+  const month = activities && ratings ? computeAnalytics(activities, ratings, 30) : null;
+  const storage = storageProvider();
+  const database = storage === 'supabase' ? await checkDatabase() : null;
+  const setup = [
+    !process.env.GEMINI_API_KEY && 'Voice and chat need GEMINI_API_KEY.',
+    !isEmailConfigured() && 'No email provider: confirmation and decision emails are not sent.',
+    storage === 'local' && 'Data is in local files and is lost when the server restarts. Set up Supabase.',
+    database && !database.ok && 'The database needs its migrations run (System shows which).',
+    !isTotpEnabled() && 'Turn on two-step sign-in for the Care Console (Security).',
+  ].filter(Boolean);
+  response.json({
+    week: week && { kpis: week.kpis, previous: week.previous, risks: week.risks },
+    daily: month ? month.daily.slice(-14) : [],
+    waitlist: waitlist && { total: waitlist.total, last7: waitlist.last7, previous7: waitlist.previous7, professionals: waitlist.professionals, daily: waitlist.daily.slice(-14) },
+    applications: applications && {
+      stats: applicationStats(applications),
+      waiting: applications.filter((a) => a.status === 'new' || a.status === 'reviewing' || a.status === 'needs_info').slice(0, 5)
+        .map((a) => ({ id: a.id, name: `${a.firstName} ${a.lastName}`, profession: a.profession === 'other' ? (a.professionOther ?? 'Other') : labelFor(PROFESSIONS, a.profession), status: a.status, createdAt: a.createdAt, country: a.country })),
+    },
+    lowRatings: month ? month.reviews.filter((r) => r.score <= 2).slice(0, 3) : [],
+    audit: auditLog ?? [],
+    launchAt,
+    countStart: countStart(),
+    setup,
+  });
 });
 
 app.get('/api/admin/settings', requireAdmin, async (_request, response) => {
@@ -858,23 +1084,30 @@ app.put('/api/admin/settings', requireAdmin, async (request, response) => {
   }
   try {
     const { saved: _saved, ...clean } = next as typeof next & { saved?: boolean };
-    response.json({ settings: { ...(await saveSettings(clean)), saved: true } });
+    const settings = await saveSettings(clean);
+    await audit('settings_saved', { ip: request.ip, detail: `voice ${clean.liveModel} · ${clean.voiceName}; text ${clean.textProvider === 'nim' ? clean.nimModel : clean.textModel}` });
+    response.json({ settings: { ...settings, saved: true } });
   } catch (error) {
     console.error('Saving settings failed:', error instanceof Error ? error.message : error);
-    response.status(503).json({ error: error instanceof Error ? error.message : 'Settings could not be saved.' });
+    response.status(503).json({ error: 'Settings could not be saved. If you use Supabase, run supabase/migrations/20261208000000_analytics.sql.' });
   }
 });
 
-app.delete('/api/admin/settings', requireAdmin, async (_request, response) => {
+app.delete('/api/admin/settings', requireAdmin, async (request, response) => {
   try {
     await resetSettings();
+    await audit('settings_reset', { ip: request.ip });
     response.json({ settings: await getSettings() });
   } catch (error) {
-    response.status(503).json({ error: error instanceof Error ? error.message : 'Settings could not be reset.' });
+    console.error('Resetting settings failed:', error instanceof Error ? error.message : error);
+    response.status(503).json({ error: 'Settings could not be reset.' });
   }
 });
 
-app.post('/api/admin/logout', (_request, response) => {
+app.post('/api/admin/logout', async (request, response) => {
+  const cookie = getAdminCookie(request.headers.cookie);
+  if (hasAdminSession(request)) await audit('logout', { ip: request.ip });
+  revokeAdminCookie(cookie);
   response.setHeader('Set-Cookie', clearAdminCookieHeader(isProduction));
   response.json({ authenticated: false });
 });
@@ -883,8 +1116,7 @@ app.use('/api', (_request, response) => {
   response.status(404).json({ error: 'API route not found.' });
 });
 
-/* Serve the built React app; any non-API path returns index.html (client-side routes /, /mood, /talk, /rate, /admin). */
-const clientDirectory = resolve(process.cwd(), 'dist/client');
+/* Serve the built React app; any non-API path returns index.html (client-side routes /, /mood, /talk, /rate, /admin, /waitlist, /join-as-a-professional). */
 // redirect: false, so /waitlist stays /waitlist (public/waitlist/ holds its photos).
 app.use(express.static(clientDirectory, { index: false, redirect: false }));
 app.get(/.*/, (_request, response) => {

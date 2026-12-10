@@ -3,38 +3,9 @@
 const INPUT_RATE = 16_000;
 const OUTPUT_RATE = 24_000;
 
-// Runs on the audio thread. Box-filters the microphone down to 16 kHz, converts to
-// Int16, and posts ~32 ms chunks with their RMS level so the UI can animate.
-const WORKLET_SOURCE = `
-class PcmCapture extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this.ratio = sampleRate / ${INPUT_RATE};
-    this.sum = 0; this.count = 0; this.phase = 0;
-    this.chunk = new Int16Array(512); this.length = 0; this.energy = 0;
-  }
-  process(inputs) {
-    const channel = inputs[0] && inputs[0][0];
-    if (!channel) return true;
-    for (let i = 0; i < channel.length; i++) {
-      this.sum += channel[i]; this.count++; this.phase += 1;
-      if (this.phase >= this.ratio) {
-        const sample = Math.max(-1, Math.min(1, this.sum / this.count));
-        this.sum = 0; this.count = 0; this.phase -= this.ratio;
-        this.energy += sample * sample;
-        this.chunk[this.length++] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
-        if (this.length === this.chunk.length) {
-          const rms = Math.sqrt(this.energy / this.length);
-          this.port.postMessage({ pcm: this.chunk.buffer, rms }, [this.chunk.buffer]);
-          this.chunk = new Int16Array(512); this.length = 0; this.energy = 0;
-        }
-      }
-    }
-    return true;
-  }
-}
-registerProcessor('pcm-capture', PcmCapture);
-`;
+// The AudioWorklet that captures the microphone lives in public/pcm-capture-worklet.js (16 kHz, keep INPUT_RATE in step).
+const WORKLET_URL = '/pcm-capture-worklet.js';
+
 
 function toBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -75,12 +46,7 @@ export class MicCapture {
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
-    const url = URL.createObjectURL(new Blob([WORKLET_SOURCE], { type: 'text/javascript' }));
-    try {
-      await this.context.audioWorklet.addModule(url);
-    } finally {
-      URL.revokeObjectURL(url);
-    }
+    await this.context.audioWorklet.addModule(WORKLET_URL);
     const source = this.context.createMediaStreamSource(this.stream);
     this.node = new AudioWorkletNode(this.context, 'pcm-capture');
     this.node.port.onmessage = (event: MessageEvent<{ pcm: ArrayBuffer; rms: number }>) => {

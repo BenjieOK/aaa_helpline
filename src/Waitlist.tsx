@@ -129,10 +129,9 @@ function JoinedCount({ total }: { total: number | undefined }) {
   );
 }
 
-const pad = (n: number) => String(n).padStart(2, '0');
 
-/** Counts down to the launch date. Large on the page, a small pill in the sheet. */
-export function Countdown({ launchAt, size = 'large' }: { launchAt: string | null | undefined; size?: 'large' | 'small' }) {
+/** Ticks once a second until the launch date, then stops. */
+function useLaunchClock(launchAt: string | null | undefined) {
   const [now, setNow] = useState(() => Date.now());
   const target = launchAt ? Date.parse(launchAt) : NaN;
   const running = Number.isFinite(target) && target > now;
@@ -141,6 +140,59 @@ export function Countdown({ launchAt, size = 'large' }: { launchAt: string | nul
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [running]);
+  const left = running ? Math.floor((target - now) / 1000) : 0;
+  const units = [
+    { value: Math.floor(left / 86400), label: 'Days', short: 'd' },
+    { value: Math.floor((left % 86400) / 3600), label: 'Hours', short: 'h' },
+    { value: Math.floor((left % 3600) / 60), label: 'Mins', short: 'm' },
+    { value: left % 60, label: 'Secs', short: 's' },
+  ];
+  return { target, running, units };
+}
+
+/**
+ * One number as flip-clock tiles. Each digit is keyed by its place and value,
+ * so only the digits that change re-mount and play the flip.
+ */
+function ClockDigits({ value, width }: { value: number; width: number }) {
+  const text = String(value).padStart(width, '0');
+  return (
+    <span className="clock-digits">
+      {[...text].map((digit, i) => (
+        <span key={`${text.length - i}-${digit}`} className="clock-digit"><span>{digit}</span></span>
+      ))}
+    </span>
+  );
+}
+
+const CLOCK_SHORT = ['days', 'hrs', 'min', 'sec'];
+
+/**
+ * The launch countdown as a digital clock: days, hours, minutes and seconds
+ * in tiles, the seconds in a lighter tile, each changing digit flipping in
+ * and the colons blinking with each tick. Hidden from screen readers; the parent
+ * carries a spoken version that doesn't change every second.
+ */
+function LaunchClock({ units, compact = false }: { units: { value: number; label: string }[]; compact?: boolean }) {
+  const secs = units[3].value;
+  return (
+    <span className={`launch-clock ${compact ? 'is-compact' : ''}`} aria-hidden="true">
+      {units.map((unit, i) => (
+        <Fragment key={unit.label}>
+          {i > 0 && <span key={`colon-${i}-${secs}`} className="clock-colon"><i /><i /></span>}
+          <span className={`clock-group ${i === 3 ? 'is-secs' : ''}`}>
+            <ClockDigits value={unit.value} width={2} />
+            <small>{compact ? CLOCK_SHORT[i] : unit.label}</small>
+          </span>
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
+/** Counts down to the launch date. Large on the page, a small pill in the sheet. */
+export function Countdown({ launchAt, size = 'large' }: { launchAt: string | null | undefined; size?: 'large' | 'small' }) {
+  const { target, running, units } = useLaunchClock(launchAt);
 
   if (launchAt === undefined) return null;
   if (!Number.isFinite(target)) {
@@ -149,32 +201,22 @@ export function Countdown({ launchAt, size = 'large' }: { launchAt: string | nul
   if (!running) {
     return <p className={size === 'small' ? 'countdown-pill' : 'countdown-note'}><Icon>celebration</Icon>Early access is opening now</p>;
   }
-  const left = Math.floor((target - now) / 1000);
-  const units = [
-    { value: Math.floor(left / 86400), label: 'Days', short: 'd' },
-    { value: Math.floor((left % 86400) / 3600), label: 'Hours', short: 'h' },
-    { value: Math.floor((left % 3600) / 60), label: 'Mins', short: 'm' },
-    { value: left % 60, label: 'Secs', short: 's' },
-  ];
   const date = new Date(target).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Accra' });
   const spoken = `The ${APP_NAME} launches on ${date}, in ${units[0].value} days and ${units[1].value} hours.`;
 
   if (size === 'small') {
     return (
-      <p className="countdown-pill" role="timer" aria-label={spoken}>
-        <Icon>schedule</Icon>Launching in <strong>{units[0].value}d {pad(units[1].value)}h {pad(units[2].value)}m</strong>
-      </p>
+      <div className="countdown-strip" role="timer" aria-label={spoken}>
+        <span className="countdown-strip-label"><Icon>schedule</Icon>Launching in</span>
+        <LaunchClock units={units} compact />
+      </div>
     );
   }
   return (
     <div className="countdown" role="timer" aria-label={spoken}>
       <span className="countdown-label">The app launches in</span>
-      <div className="countdown-units" aria-hidden="true">
-        {units.map((unit) => (
-          <span key={unit.label} className="countdown-unit"><strong>{unit.label === 'Days' ? unit.value : pad(unit.value)}</strong><small>{unit.label}</small></span>
-        ))}
-      </div>
-      <span className="countdown-date">{date}</span>
+      <LaunchClock units={units} />
+      <span className="countdown-date"><Icon>event</Icon>{date}</span>
     </div>
   );
 }
@@ -391,11 +433,22 @@ export function WaitlistHost() {
   );
 }
 
-/** Whole days until launch, or null when there's no date or it has passed. */
-function daysToLaunch(launchAt: string | null | undefined): number | null {
-  const target = launchAt ? Date.parse(launchAt) : NaN;
-  if (Number.isNaN(target) || target <= Date.now()) return null;
-  return Math.ceil((target - Date.now()) / 86_400_000);
+/**
+ * The live countdown on the Mood card. Its own component so only the clock
+ * re-renders each second. Screen readers get the whole days, not a
+ * label that changes every second.
+ */
+function CardCountdown({ launchAt }: { launchAt: string | null | undefined }) {
+  const { running, units } = useLaunchClock(launchAt);
+  if (!running) return null;
+  const [days, hours] = units.map((unit) => unit.value);
+  const spoken = days > 0 ? `${days} ${days === 1 ? 'day' : 'days'} and ${hours} ${hours === 1 ? 'hour' : 'hours'} to launch` : 'Launching today';
+  return (
+    <span className="waitlist-card-days">
+      <LaunchClock units={units} compact />
+      <span className="sr-only">{spoken}</span>
+    </span>
+  );
 }
 
 /**
@@ -407,7 +460,6 @@ export function WaitlistCard({ source }: { source: WaitlistSource }) {
   const joined = useJoined();
   const meta = useWaitlistInfo();
   if (APP_LIVE) return null;
-  const days = daysToLaunch(meta?.launchAt);
   const total = meta?.total;
   return (
     <button type="button" className={`waitlist-card ${joined ? 'is-joined' : ''}`} onClick={() => openWaitlist(source)}>
@@ -430,13 +482,15 @@ export function WaitlistCard({ source }: { source: WaitlistSource }) {
               <span className="waitlist-card-faces" aria-hidden="true">
                 {FACES.slice(0, Math.min(3, total)).map((src) => <img key={src} src={src} alt="" width={22} height={22} decoding="async" />)}
               </span>
-              {total.toLocaleString('en-GB')} joined
+              <span className="waitlist-card-count"><strong>{total.toLocaleString('en-GB')}</strong> joined</span>
             </span>
           )}
-          {days !== null && <span className="waitlist-card-days"><Icon>schedule</Icon>{days === 1 ? '1 day' : `${days} days`} to launch</span>}
         </span>
+        <CardCountdown launchAt={meta?.launchAt} />
         <span className="waitlist-card-cta">
-          {joined ? (joined.surveyDone ? 'Invite' : 'Take the survey') : 'Join'}
+          {joined
+            ? (joined.surveyDone ? 'Invite' : <><span className="cta-long">Take the survey</span><span className="cta-short" aria-hidden="true">Survey</span></>)
+            : 'Join'}
           <Icon>arrow_forward</Icon>
         </span>
       </span>
@@ -640,6 +694,9 @@ function JoinForm({ source, onPage = false, onJoined, pending, fixedRole }: {
           <ul className="waitlist-perks">
             {PERKS[role].map((perk) => <li key={perk.text}><Icon>{perk.icon}</Icon>{perk.text}</li>)}
           </ul>
+          {role === 'professional' && (
+            <a className="apply-link" href="/join-as-a-professional"><Icon>verified</Icon><span><strong>Ready to apply now?</strong> Send your registration and practice details for review.</span><Icon>arrow_forward</Icon></a>
+          )}
         </>
       )}
 
