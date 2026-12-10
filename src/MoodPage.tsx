@@ -32,6 +32,7 @@ import { CounsellorProfile, DirectorySheet } from './Counsellors';
 import { PolicyLink } from './Policy';
 import { rememberEmail, trackActivity } from './analytics';
 import { FeedbackCard } from './Feedback';
+import { WaitlistCard } from './Waitlist';
 import { FloatingFaces, MoodFace } from './MoodFace';
 import { EXPRESSIONS } from './expression';
 import { loadMoodLog, saveMoodLog } from './moodLog';
@@ -372,6 +373,8 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
                 <Icon>chevron_right</Icon>
               </button>
             )}
+
+            <WaitlistCard source="mood" />
 
             <MoodHistory log={log} week={week} backedUp={Boolean(cloud.user)} onRemove={remove} onClear={() => void clearAll()} onInsights={() => setStep('insights')} />
           </section>

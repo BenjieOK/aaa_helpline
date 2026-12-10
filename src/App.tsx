@@ -3,6 +3,7 @@
  *   /admin  Care Console: analytics, people and sessions, feedback, AI settings, system status (admin/)
  *   /rate   rating page opened from the session email
  *   /safeguarding  the safeguarding policy and terms of use (also opens as a modal in the app)
+ *   /waitlist  join the AnyAdvice app waitlist (also opens as a sheet from Mood, Talk and counsellors)
  *   /       the mood check-in (MoodPage), the first home tab and the default page
  *           (/mood also opens it, for older links and reminder notifications)
  *   /talk   the voice/video session with Ayuda (VoicePage), the second tab
@@ -15,6 +16,7 @@ import { RatePage } from './RatePage';
 import { AdminPage } from './admin/AdminPage';
 import { AppTabs, useTheme, type AppTab } from './ui';
 import { VoicePage, type PendingCheckIn } from './VoicePage';
+import { WaitlistHost, WaitlistPage } from './Waitlist';
 
 const tabFromPath = (): AppTab => (window.location.pathname.startsWith('/talk') ? 'talk' : 'mood');
 
@@ -66,6 +68,8 @@ function Home() {
           onTalk={(context, label) => { setCheckIn({ context, label }); go('talk'); }}
         />
       </div>
+      {/* Last, so the waitlist sheet stacks above any sheet it is opened from. */}
+      <WaitlistHost />
     </>
   );
 }
@@ -76,5 +80,6 @@ export default function App() {
   if (path.startsWith('/admin')) return <AdminPage />;
   if (path.startsWith('/rate')) return <RatePage />;
   if (path.startsWith('/safeguarding')) return <PolicyPage />;
+  if (path.startsWith('/waitlist')) return <WaitlistPage />;
   return <Home />;
 }

@@ -6,6 +6,8 @@
  * - People: everyone who used the service, by email when they gave one, with
  *   each session's time, length, topic or mood, and rating. CSV export.
  * - Feedback: ratings and reviews from Talk, chat and Mood.
+ * - Waitlist: sign-ups for the AnyAdvice app, where they came from, what
+ *   they want, and whether they used Talk or Mood. CSV export and removal.
  * - AI & voice: change the voice model, voice, text chat model and summary
  *   model. Saved on the server; new sessions use them straight away.
  * - System: configuration status and the launch checklist.
@@ -16,6 +18,10 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import type { Analytics, UserSummary } from '../../server/analytics';
 import type { AiSettings, ModelOptions } from '../../server/settings';
+import type { WaitlistRow, WaitlistStats } from '../../server/waitlist';
+import { WAITLIST_AGES, WAITLIST_FREQUENCY, WAITLIST_PAYMENT, WAITLIST_SOURCES, budgetLabel, interestLabel, formatLabel as waitlistFormatLabel, labelOf, licenceLabel } from '../../shared/waitlist';
+import { countryName } from '../../shared/countries';
+import { Countdown } from '../Waitlist';
 import { levelOf, MOOD_LEVELS } from '../../shared/mood';
 import { Icon, LogoLockup, ThemeToggle } from '../ui';
 import { Bars, ChartCard, Columns, Line, type Series } from './charts';
@@ -41,11 +47,12 @@ type AdminStatus = {
 type Brief = { headline: string; overview: string; highlights: string[]; watch: string[]; actions: string[]; at: string };
 type SettingsResponse = { settings: AiSettings & { saved: boolean }; defaults: AiSettings; voices: { name: string; style: string }[]; models: ModelOptions; nimAvailable: boolean };
 
-type Tab = 'overview' | 'people' | 'feedback' | 'ai' | 'system';
+type Tab = 'overview' | 'people' | 'feedback' | 'waitlist' | 'ai' | 'system';
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'overview', label: 'Overview', icon: 'insights' },
   { id: 'people', label: 'People', icon: 'group' },
   { id: 'feedback', label: 'Feedback', icon: 'reviews' },
+  { id: 'waitlist', label: 'Waitlist', icon: 'rocket_launch' },
   { id: 'ai', label: 'AI & voice', icon: 'graphic_eq' },
   { id: 'system', label: 'System', icon: 'settings' },
 ];
@@ -184,7 +191,7 @@ export function AdminPage() {
               <div>
                 <span className="eyebrow">CARE CONSOLE</span>
                 <h1>{TABS.find((t) => t.id === tab)!.label}</h1>
-                <p>{data ? `${data.period.days ? `Last ${data.period.days} days` : 'All time'} · updated ${dateTime(data.period.to)}` : 'Service insights and settings'}</p>
+                <p>{tab === 'waitlist' ? 'Everyone who has joined, newest first' : tab === 'ai' || tab === 'system' ? 'Service settings' : data ? `${data.period.days ? `Last ${data.period.days} days` : 'All time'} · updated ${dateTime(data.period.to)}` : 'Service insights and settings'}</p>
               </div>
               <div className="admin-actions">
                 {(tab === 'overview' || tab === 'people' || tab === 'feedback') && (
@@ -214,6 +221,7 @@ export function AdminPage() {
             {tab === 'overview' && data && <Overview data={data} period={period} />}
             {tab === 'people' && data && <People data={data} period={period} />}
             {tab === 'feedback' && data && <Feedback data={data} />}
+            {tab === 'waitlist' && <WaitlistPanel onSignedOut={() => setSignedIn(false)} />}
             {tab === 'ai' && <AiSettingsPanel onSignedOut={() => setSignedIn(false)} />}
             {tab === 'system' && status && <SystemPanel status={status} />}
           </section>
@@ -829,5 +837,283 @@ function SystemPanel({ status }: { status: AdminStatus }) {
         </ul>
       </section>
     </>
+  );
+}
+
+// ── Waitlist ──────────────────────────────────────────────────────────────────
+
+const ROLE_SERIES: Series[] = [
+  { key: 'client', label: 'Looking for support', color: 'var(--series-talk)' },
+  { key: 'professional', label: 'Counsellors & therapists', color: 'var(--series-chat)' },
+];
+type WaitlistFilter = 'all' | 'client' | 'professional' | 'used' | 'details';
+const WAITLIST_FILTERS: { id: WaitlistFilter; label: string }[] = [
+  { id: 'all', label: 'Everyone' },
+  { id: 'client', label: 'Looking for support' },
+  { id: 'professional', label: 'Professionals' },
+  { id: 'used', label: 'Used Talk or Mood' },
+  { id: 'details', label: 'Took the survey' },
+];
+const share = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : '–');
+const COUNT_SERIES: Series[] = [{ key: 'n', label: 'People', color: 'var(--series-talk)' }];
+const FEE_SERIES: Series[] = [{ key: 'n', label: 'Professionals', color: 'var(--series-chat)' }];
+type WaitlistData = WaitlistStats & { launchAt: string | null; countStart: number };
+
+/** A survey row's answers in one line, for the table. */
+function surveyLine(e: WaitlistRow) {
+  return [
+    ...e.interests.map(interestLabel),
+    ...e.formats.map(waitlistFormatLabel),
+    e.frequency && labelOf(WAITLIST_FREQUENCY, e.frequency),
+    e.payment && labelOf(WAITLIST_PAYMENT, e.payment),
+    e.budget && `${budgetLabel(e.budget)}${e.role === 'professional' ? ' fee' : ''}`,
+    e.age && `Age ${labelOf(WAITLIST_AGES, e.age)}`,
+  ].filter(Boolean).join(' · ');
+}
+
+/**
+ * The launch date for the countdown on the waitlist. Ghana keeps GMT all year,
+ * so the time typed here is read as UTC.
+ */
+function LaunchSetting({ launchAt, onSaved, onSignedOut }: { launchAt: string | null; onSaved: (launchAt: string | null) => void; onSignedOut: () => void }) {
+  const [value, setValue] = useState(launchAt ? launchAt.slice(0, 16) : '');
+  const [state, setState] = useState<'idle' | 'saving'>('idle');
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const saved = launchAt ? launchAt.slice(0, 16) : '';
+  const preview = value ? `${value}:00.000Z` : null;
+
+  const save = async (next: string | null) => {
+    setState('saving');
+    setError('');
+    setMessage('');
+    try {
+      const result = await api<{ launchAt: string | null }>('/api/admin/waitlist/launch', { method: 'PUT', body: JSON.stringify({ launchAt: next }) });
+      setValue(result.launchAt ? result.launchAt.slice(0, 16) : '');
+      onSaved(result.launchAt);
+      setMessage(result.launchAt ? 'Saved. The countdown is live on the waitlist.' : 'Cleared. The waitlist says "Launch date coming soon".');
+    } catch (err) {
+      if ((err as { signedOut?: boolean }).signedOut) onSignedOut();
+      else setError(err instanceof Error ? err.message : 'Could not save the launch date.');
+    } finally {
+      setState('idle');
+    }
+  };
+
+  return (
+    <section className="admin-panel launch-panel">
+      <div className="panel-heading"><span className="panel-icon"><Icon>event</Icon></span><div><h2>Launch date</h2><p>Drives the countdown on the waitlist form, page and emails</p></div></div>
+      <div className="launch-body">
+        <form className="setting-field" onSubmit={(event) => { event.preventDefault(); void save(preview); }}>
+          <label htmlFor="launch-at">Launch date and time (Ghana, GMT)</label>
+          <p>Leave empty to show "Launch date coming soon" instead of a countdown.</p>
+          <input id="launch-at" type="datetime-local" value={value} min="2020-01-01T00:00" max="2100-01-01T00:00" onChange={(event) => setValue(event.target.value)} />
+          <div className="launch-actions">
+            <button type="button" className="secondary-button" onClick={() => void save(null)} disabled={state === 'saving' || !launchAt}><Icon>event_busy</Icon>Clear</button>
+            <button type="submit" className="call-button" disabled={state === 'saving' || value === saved}><Icon>save</Icon>{state === 'saving' ? 'Saving…' : 'Save date'}</button>
+          </div>
+          {error && <p className="form-error" role="alert">{error}</p>}
+          {message && <p className="form-ok" role="status"><Icon>check_circle</Icon>{message}</p>}
+        </form>
+        <div className="launch-preview" aria-label="Preview">
+          <small>{value === saved ? 'What people see' : 'Preview (not saved yet)'}</small>
+          <Countdown launchAt={preview} />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function WaitlistPanel({ onSignedOut }: { onSignedOut: () => void }) {
+  const [data, setData] = useState<WaitlistData | null>(null);
+  const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<WaitlistFilter>('all');
+  const [all, setAll] = useState(false);
+
+  const load = async () => {
+    setError('');
+    try {
+      setData(await api<WaitlistData>('/api/admin/waitlist'));
+    } catch (err) {
+      if ((err as { signedOut?: boolean }).signedOut) onSignedOut();
+      else setError(err instanceof Error ? err.message : 'The waitlist could not be loaded.');
+    }
+  };
+  useEffect(() => { void load(); }, []);
+
+  const rows = useMemo(() => {
+    if (!data) return [];
+    const q = query.trim().toLowerCase();
+    return data.entries.filter((e) => (!q || `${e.name} ${e.email} ${e.phone ?? ''} ${countryName(e.country)}`.toLowerCase().includes(q))
+      && (filter === 'all' || e.role === filter || (filter === 'used' && e.usedApp) || (filter === 'details' && Boolean(e.surveyAt || e.interests.length || e.formats.length))));
+  }, [data, query, filter]);
+
+  const remove = async (entry: WaitlistRow) => {
+    if (!window.confirm(`Remove ${entry.email} from the waitlist? This can't be undone.`)) return;
+    try {
+      await api(`/api/admin/waitlist?email=${encodeURIComponent(entry.email)}`, { method: 'DELETE' });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove.');
+    }
+  };
+
+  if (error && !data) return <p className="form-error admin-error" role="alert">{error}</p>;
+  if (!data) return <div className="admin-loading"><span className="spinner" /> Loading the waitlist…</div>;
+
+  const empty = data.total === 0;
+  const weekly = data.daily.length > 45;
+  const columns = weekly
+    ? data.daily.reduce<{ label: string; tip: string; values: Record<string, number> }[]>((weeks, d, i) => {
+      if (i % 7 === 0) weeks.push({ label: shortDate(d.date), tip: `Week of ${shortDate(d.date)}`, values: { client: 0, professional: 0 } });
+      weeks.at(-1)!.values.client += d.client;
+      weeks.at(-1)!.values.professional += d.professional;
+      return weeks;
+    }, [])
+    : data.daily.map((d) => ({ label: shortDate(d.date), tip: new Date(`${d.date}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }), values: { client: d.client, professional: d.professional } }));
+  const shown = all ? rows : rows.slice(0, 50);
+
+  return (
+    <div className="admin-overview">
+      {error && <p className="form-error admin-error" role="alert">{error}</p>}
+      <div className="kpi-grid">
+        <Kpi icon="rocket_launch" label="On the waitlist" value={data.total} detail={`${data.last7} joined in the last 7 days`} delta={<Delta now={data.last7} before={data.previous7} />} />
+        <Kpi icon="favorite" label="Looking for support" value={data.clients} detail={`${share(data.clients, data.total)} of sign-ups`} />
+        <Kpi icon="badge" label="Counsellors & therapists" value={data.professionals} detail={`${data.licence.find((l) => l.key === 'registered')?.count ?? 0} say they're registered`} />
+        <Kpi icon="graphic_eq" label="Used Talk or Mood" value={share(data.usedApp, data.total)} detail={`${data.usedApp} of ${data.total} on this device or email`} />
+        <Kpi icon="checklist" label="Took the survey" value={share(data.withDetails, data.total)} detail={`${data.withDetails} told us what they want`} />
+        <Kpi icon="call" label="Gave a phone number" value={share(data.withPhone, data.total)} detail={`${data.withPhone} can get a text or WhatsApp`} />
+      </div>
+      <p className="admin-note"><Icon>info</Icon>Everyone here ticked a box to hear about early access. Emails are as typed and not verified. "Leave the waitlist" in their email removes them here.
+        {data.countStart > 0 && ` The public count and queue places start at ${data.countStart} (WAITLIST_COUNT_START), so the first sign-up saw #${data.countStart + 1}. Figures here are real sign-ups; # in the table is the place each person was told.`}</p>
+
+      <LaunchSetting launchAt={data.launchAt} onSaved={(launchAt) => setData({ ...data, launchAt })} onSignedOut={onSignedOut} />
+
+      <div className="viz-grid-2">
+        <ChartCard
+          className="is-wide"
+          title={weekly ? 'Sign-ups by week' : 'Sign-ups by day'}
+          subtitle="People looking for support, and professionals"
+          series={ROLE_SERIES}
+          empty={empty}
+          table={{ columns: ['Date', 'Looking for support', 'Professionals'], rows: data.daily.filter((d) => d.client + d.professional).map((d) => [shortDate(d.date), d.client, d.professional]) }}
+        >
+          <Columns data={columns} series={ROLE_SERIES} height={220} />
+        </ChartCard>
+        <ChartCard title="Where people joined" subtitle="The page or prompt they signed up from" empty={empty} table={{ columns: ['Source', 'Sign-ups'], rows: data.sources.map((c) => [c.label, c.count]) }}>
+          <Bars data={data.sources.map((c) => ({ label: c.label, value: c.count, note: share(c.count, data.total) }))} color="var(--series-talk)" />
+        </ChartCard>
+        <ChartCard title="Where people are" subtitle="Country they chose when joining" empty={empty} table={{ columns: ['Country', 'Sign-ups'], rows: data.countries.map((c) => [c.label, c.count]) }}>
+          <Bars data={data.countries.slice(0, 8).map((c) => ({ label: c.label, value: c.count, note: share(c.count, data.total) }))} color="var(--series-mood)" />
+        </ChartCard>
+        <ChartCard title="What people want help with" subtitle="From people looking for support who added preferences" empty={!data.interests.length} table={{ columns: ['Topic', 'People'], rows: data.interests.map((c) => [c.label, c.count]) }}>
+          <Bars data={data.interests.map((c) => ({ label: c.label, value: c.count }))} color="var(--series-mood)" />
+        </ChartCard>
+        <ChartCard title="How they'd like to meet" subtitle="Chat, voice or video" empty={!data.formats.length} table={{ columns: ['Format', 'People'], rows: data.formats.map((c) => [c.label, c.count]) }}>
+          <Bars data={data.formats.map((c) => ({ label: c.label, value: c.count }))} color="var(--series-talk)" />
+        </ChartCard>
+        {data.professionals > 0 && (
+          <ChartCard title="Professionals' registration" subtitle="As they told us; verify before onboarding" empty={!data.licence.length} table={{ columns: ['Status', 'People'], rows: data.licence.map((c) => [c.label, c.count]) }}>
+            <Bars data={data.licence.map((c) => ({ label: c.label, value: c.count }))} color="var(--series-chat)" />
+          </ChartCard>
+        )}
+      </div>
+
+      <h2 className="admin-section-title">Survey answers</h2>
+      <div className="kpi-grid">
+        <Kpi icon="payments" label="Typical budget" value={data.medianBudget ? budgetLabel(data.medianBudget) : '–'} detail="Median per session, people looking for support" />
+        <Kpi icon="sell" label="Typical fee" value={data.medianFee ? budgetLabel(data.medianFee) : '–'} detail="Median per session, professionals" />
+        <Kpi icon="sticky_note_2" label="Left a note" value={data.notes.length} detail="Read them below" />
+      </div>
+      <div className="viz-grid-2">
+        <ChartCard title="What people would pay per session" subtitle="People looking for support, by GH₵50 step" series={COUNT_SERIES} empty={!data.budgets.some((c) => c.count)} table={{ columns: ['Budget', 'People'], rows: data.budgets.filter((c) => c.count).map((c) => [c.label, c.count]) }}>
+          <Columns data={data.budgets.map((c) => ({ label: c.label.replace('GH₵', ''), tip: c.label, values: { n: c.count } }))} series={COUNT_SERIES} height={200} />
+        </ChartCard>
+        <ChartCard title="How they'd like to pay" subtitle="People looking for support" empty={!data.payment.length} table={{ columns: ['Option', 'People'], rows: data.payment.map((c) => [c.label, c.count]) }}>
+          <Bars data={data.payment.map((c) => ({ label: c.label, value: c.count }))} color="var(--series-talk)" />
+        </ChartCard>
+        <ChartCard title="How often they'd meet" subtitle="People looking for support" empty={!data.frequency.length} table={{ columns: ['Frequency', 'People'], rows: data.frequency.map((c) => [c.label, c.count]) }}>
+          <Bars data={data.frequency.map((c) => ({ label: c.label, value: c.count }))} color="var(--series-mood)" />
+        </ChartCard>
+        <ChartCard title="Age range" subtitle="People looking for support" empty={!data.ages.length} table={{ columns: ['Age', 'People'], rows: data.ages.map((c) => [c.label, c.count]) }}>
+          <Bars data={data.ages.map((c) => ({ label: c.label, value: c.count }))} color="var(--series-talk)" />
+        </ChartCard>
+        {data.professionals > 0 && (
+          <ChartCard title="Professionals' usual fee" subtitle="Per session, by GH₵50 step" series={FEE_SERIES} empty={!data.fees.some((c) => c.count)} table={{ columns: ['Fee', 'Professionals'], rows: data.fees.filter((c) => c.count).map((c) => [c.label, c.count]) }}>
+            <Columns data={data.fees.map((c) => ({ label: c.label.replace('GH₵', ''), tip: c.label, values: { n: c.count } }))} series={FEE_SERIES} height={200} />
+          </ChartCard>
+        )}
+        <ChartCard title="How they heard about us" subtitle="Everyone who answered" empty={!data.heard.length} table={{ columns: ['Channel', 'People'], rows: data.heard.map((c) => [c.label, c.count]) }}>
+          <Bars data={data.heard.map((c) => ({ label: c.label, value: c.count }))} color="var(--series-chat)" />
+        </ChartCard>
+      </div>
+
+      {data.notes.length > 0 && (
+        <section className="admin-panel">
+          <div className="panel-heading"><span className="panel-icon"><Icon>sticky_note_2</Icon></span><div><h2>Notes from the survey</h2><p>What people hope the app will do, newest first</p></div></div>
+          <ul className="review-list">
+            {data.notes.map((n) => (
+              <li key={`${n.email}-${n.at}`}>
+                <p>{n.text}</p>
+                <small>{n.name} · {n.role === 'professional' ? 'Professional' : 'Looking for support'} · {dateTime(n.at)}</small>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="admin-panel people-panel">
+        <div className="people-tools">
+          <label className="search-field">
+            <Icon>search</Icon>
+            <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search name, email, phone or country" aria-label="Search the waitlist" />
+          </label>
+          <a className="secondary-button" href="/api/admin/waitlist.csv" download><Icon>download</Icon>Export CSV</a>
+        </div>
+        <div className="chip-row" role="radiogroup" aria-label="Filter the waitlist">
+          {WAITLIST_FILTERS.map((f) => (
+            <button key={f.id} type="button" role="radio" aria-checked={filter === f.id} className={`chip ${filter === f.id ? 'is-on' : ''}`} onClick={() => setFilter(f.id)}>{f.label}</button>
+          ))}
+        </div>
+        {rows.length === 0 ? <p className="ratings-empty">{empty ? 'No one has joined yet.' : 'No one matches.'}</p> : (
+          <div className="people-table-wrap">
+            <table className="people-table waitlist-table">
+              <thead>
+                <tr>
+                  <th scope="col" className="num">#</th>
+                  <th scope="col">Person</th>
+                  <th scope="col" className="hide-small">Wants</th>
+                  <th scope="col" className="people-last">Joined</th>
+                  <th scope="col"><span className="sr-only">Remove</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((e) => (
+                  <tr key={e.email}>
+                    <td className="num">{e.position + data.countStart}</td>
+                    <th scope="row">
+                      <strong className="waitlist-name">{e.name}</strong>
+                      <small className="waitlist-contact">{e.email}{e.phone ? ` · ${e.phone}` : ''}</small>
+                      <small className="waitlist-tags">
+                        <em className={`waitlist-role is-${e.role}`}>{e.role === 'professional' ? 'Professional' : 'Support'}</em>
+                        {WAITLIST_SOURCES[e.source]} · {countryName(e.country)}
+                        {e.usedApp && <> · <Icon>graphic_eq</Icon>{e.sessions} {e.sessions === 1 ? 'session' : 'sessions'}</>}
+                        {e.licence && <> · {licenceLabel(e.licence)}</>}
+                        <span className="people-last-inline"> · {dateTime(e.joinedAt)}</span>
+                      </small>
+                    </th>
+                    <td className="hide-small"><small>{surveyLine(e) || '–'}</small>{e.notes && <small className="waitlist-note" title={e.notes}>“{e.notes}”</small>}</td>
+                    <td className="people-last">{dateTime(e.joinedAt)}</td>
+                    <td className="num"><button type="button" className="icon-button waitlist-remove" onClick={() => void remove(e)} aria-label={`Remove ${e.email}`} title="Remove"><Icon>person_remove</Icon></button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {rows.length > shown.length && <button type="button" className="secondary-button waitlist-more" onClick={() => setAll(true)}>Show all {rows.length}</button>}
+          </div>
+        )}
+      </section>
+    </div>
   );
 }

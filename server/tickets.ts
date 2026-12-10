@@ -45,3 +45,22 @@ export function readRatingToken(token: unknown, secret: string): string | null {
 }
 
 // The one-email-per-session check lives in db.ts (Supabase when configured, memory otherwise).
+
+/**
+ * Waitlist token: proves the holder joined with this email. Returned when
+ * someone joins (so they can add details from the same screen) and put in the
+ * confirmation email's "leave the waitlist" link. It does not expire, so the
+ * unsubscribe link keeps working.
+ */
+export function waitlistToken(email: string, secret: string): string {
+  const id = Buffer.from(email.toLowerCase()).toString('base64url');
+  return `${id}.${sign('waitlist', id, secret)}`;
+}
+
+export function readWaitlistToken(token: unknown, secret: string): string | null {
+  if (typeof token !== 'string' || token.length > 600) return null;
+  const [id, signature, extra] = token.split('.');
+  if (!id || !signature || extra !== undefined) return null;
+  if (!safeEqual(signature, sign('waitlist', id, secret))) return null;
+  return Buffer.from(id, 'base64url').toString('utf8');
+}

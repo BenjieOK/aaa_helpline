@@ -177,6 +177,7 @@ Everyone who works on the service:
   - reminder subscriptions: until the user turns reminders off;
   - one-email-per-session records: should be deleted after 30 days (TODO);
   - check-in backup: until the user deletes their account.
+  - app waitlist (first and last name, email, country, optional phone, role, where they joined, device id, survey answers: topics, formats, frequency, payment, budget or fee, age range, how they heard, a free-text note): until the person leaves (link in every waitlist email) or deletes their account; retention after launch to be set (suggest 6 months).
 - **Breach response.** Contain the breach, assess the risk, tell the Data Protection Supervisor and DSL within 1 hour, notify the Commission and affected users as the law requires, and review afterwards.
 
 ## 12. Accessibility and inclusion

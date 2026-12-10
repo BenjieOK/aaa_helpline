@@ -16,6 +16,7 @@ Ayuda is an AI companion, **not** a therapist, doctor or emergency service. This
 | `/talk` | The session screen with Ayuda (the **Talk to Ayuda** tab) |
 | `/safeguarding` | The Safeguarding Policy and Terms of Use as a full page (it also opens as a pop-up from the app) |
 | `/rate` | Rating page opened from the session email |
+| `/waitlist` | Join the AnyAdvice app waitlist, with the joined count, a countdown to launch and a sample of the app (it also opens as a pop-up from Mood, Talk and the counsellor views). Handles the confirmation email's **Take the survey** and **Leave the waitlist** links |
 | `/admin` | Care Console: analytics and charts, people and their sessions, ratings and reviews, AI and voice settings, system status (password protected) |
 
 ## Features
@@ -56,10 +57,12 @@ Ayuda is an AI companion, **not** a therapist, doctor or emergency service. This
   - Ayuda follows a written practice guide based on WHO, APA and safe-messaging guidance, and never calls itself a counsellor or therapist ([details](docs/AI-COMPANION.md)).
 - **Safeguarding policy and terms.** Before the first session, people confirm they are 18+ and accept the policy, which opens as a pop-up. It is also linked from the About sheet, the chat, the Mood tab and every session email, and is at `/safeguarding`. The text is in `shared/policy.ts`; it is a draft that needs legal and clinical review.
 - **Ratings and reviews.** At the end of a voice session and after every mood check-in, a card asks for 1–5 stars and an optional review. The survey link in the session email still works too. Everything appears in the Care Console.
+- **AnyAdvice app waitlist.** Until the app is in the stores, every "Get the app" prompt becomes **Join the waitlist**: a card on the Mood tab, a quiet line under the Talk topics, the "coming soon" box beside counsellor profiles, suggestions and the session summary, the session email, and the `/waitlist` page (for anyadvice.org and shared links). Joining takes a first and last name, email, country (Ghana by default, any country can be chosen), optional phone (a country-code picker that follows the country, then the number without its first 0, saved as +233 241234567) and a consent tick, sent with a **slide to join** control on phones (the fill says "Thank you! 🔥" as it grows, with haptic ticks where the phone allows it and no permission asked; the usual button on wider screens; a keyboard press on the arrow also joins). Joining ends with a burst of 🔥 and happy emoji from the "You're on the list!" tick, as on anyadvice.org, with a choice of *looking for support* or *counsellor or therapist*. The form shows five faces with "Join N people already on the waitlist" (the public count and queue places start at 10, `WAITLIST_COUNT_START`) and a countdown to launch (14 February 2027 unless changed in the Care Console). The `/waitlist` page is laid out like anyadvice.org: **Join the waitlist** and **Take the survey** buttons, the form beside a demo of the app you can tap through: a chat with a counsellor where you pick replies, ending in a booking card that leads back to the form (labelled as a demo; nothing is sent). The pop-up has the same demo behind **Preview the app**, and a survey section anyone can answer, where joining is the last step. People then see their place in the queue, can take an optional 5-step survey with anyadvice.org's questions and choices (type of counselling; chat, voice or video and how often; how they'd pay and a GH₵100–500+ budget per session, or a professional's usual fee and registration; age range and how they heard of us; a short note), invite a friend by WhatsApp or share link, and get a confirmation email with a one-click **Leave the waitlist** link. Once `APP_STORE_URL` or `PLAY_STORE_URL` is set in `shared/brand.ts`, the store buttons replace the waitlist automatically.
 - **Care Console (`/admin`).** For the AnyAdvice team, with a period picker (7, 30, 90 days, all time):
   - **Overview:** people (new and returning), repeat users, sessions, voice time, average and median session length, average mood, rating and crisis-support count, each compared with the previous period; an **AI summary** that explains the numbers and suggests what to look at next; charts of activity by day, hour and weekday, session length, topics, mood levels, mood over time, triggers and places; and safety signals. Every chart has a **Table** switch.
   - **People:** everyone who used the service, by **email** when they gave one (for a session email or check-in backup) and by device otherwise. Select a person to see each session: date and time, length, topic or mood, triggers, rating and review. Search, filter (repeat, new, with email, crisis support shown) and **Export CSV**.
   - **Feedback:** ratings by page (voice, mood, chat) and all reviews, filterable.
+  - **Waitlist:** the **launch date** behind the countdown (with a live preview); sign-ups by day, where people are (country), people looking for support vs professionals, where they joined, what they want help with and how they'd like to meet, professionals' registration status, and how many also used Talk or Mood; survey answers: budgets and professionals' fees (with medians), how they'd pay, how often, age range, how they heard of us, and their notes. Search, filter, **Export CSV** (with the survey columns) and remove.
   - **AI & voice:** change the **voice model**, **Ayuda's voice** (a dropdown of Gemini's 30 voices with their character), the text chat provider and model, and the summary model. Saved on the server; new sessions use them immediately. Ayuda's instructions are not editable here (they need clinical sign-off).
   - **System:** configuration status, what is stored, and the launch checklist.
 
@@ -97,6 +100,7 @@ Mood tab, signed in ────────────────────
 shared/                 Used by both browser and server
   brand.ts              Names (Ayuda, AnyAdvice), website, app download links, crisis lines, legal details
   policy.ts             The Safeguarding Policy and Terms of Use (shown as a pop-up and at /safeguarding)
+  waitlist.ts           Waitlist choices (roles, interests, formats, survey options, budget scale, sources) shared by browser and server
   counsellors.ts        Demo directory, availability (next opening, weekly hours), matching
   mood.ts               Mood scale and colours, feelings, triggers, places, insights and recommendation
   reminders.ts          Reminder intervals and next-reminder timing
@@ -110,6 +114,7 @@ server/
   mail.ts               Session email (HTML and text), sending via Mailtrap or SMTP, dev outbox
   tickets.ts            Signed session tickets and rating tokens
   ratings.ts            Ratings and reviews (talk, chat, mood): validation, storage (Supabase or JSON lines)
+  waitlist.ts           App waitlist: form and survey checks, storage (Supabase or JSON lines), launch date, Care Console totals
   activity.ts           Usage records for analytics: validation and storage (never content or notes)
   analytics.ts          Care Console numbers: people, repeat use, session time, charts data, per-person history
   admin-summary.ts      The Care Console's AI summary (aggregates only)
@@ -144,6 +149,7 @@ src/
   RatePage.tsx          /rate page
   ChatPanel.tsx         "Type instead" text chat
   Feedback.tsx          The rating and review card (end of a session, after a check-in)
+  Waitlist.tsx          The waitlist sheet, joined count, countdown, survey, the tap-through app demo, Mood card, Talk line, coming-soon box and /waitlist page
   analytics.ts          Device id, remembered email, usage records and feedback sent to the server
   admin/AdminPage.tsx   The Care Console: overview, people, feedback, AI & voice, system
   admin/charts.tsx      SVG charts with tooltips and table views
@@ -192,7 +198,9 @@ The models and voice above are only **defaults**: you can change them any time i
 | `SUPABASE_PUBLISHABLE_KEY` | For check-in sync | The `sb_publishable_…` key (or the legacy `anon` key as `SUPABASE_ANON_KEY`). Safe in the browser. Without it, the backup button is hidden. |
 | `REMINDERS_FILE` | No | Without Supabase: where reminder subscriptions are saved. Default `data/reminders.json`. |
 | `RATINGS_FILE` | No | Without Supabase: where ratings are saved. Default `data/ratings.jsonl`. |
-| `ACTIVITY_FILE`, `SETTINGS_FILE` | No | Without Supabase: where usage records and Care Console settings are saved. Defaults `data/activity.jsonl`, `data/settings.json`. |
+| `ACTIVITY_FILE`, `SETTINGS_FILE`, `WAITLIST_FILE`, `LAUNCH_FILE` | No | Without Supabase: where usage records, Care Console settings, the waitlist and the launch date are saved. Defaults `data/activity.jsonl`, `data/settings.json`, `data/waitlist.jsonl`, `data/launch.json`. |
+| `APP_LAUNCH_AT` | No | Replaces the default launch date for the waitlist countdown (14 February 2027, midnight GMT, `DEFAULT_LAUNCH_AT` in `shared/brand.ts`), e.g. `2027-03-01T09:00:00Z`. A date saved (or cleared) in Care Console → Waitlist wins over both. |
+| `WAITLIST_COUNT_START` | No | What the public waitlist count and queue places start from. Default 10 (`shared/brand.ts`); `0` shows real numbers only. The Care Console always shows real sign-ups. |
 | `PORT` | No | Server port locally (default 8787). Cloud Run sets it. |
 
 Things you are likely to change are in code, in one place:
@@ -209,7 +217,7 @@ Without Supabase the app still runs, but ratings and reminders live in local fil
 
 1. **Create a project** at [supabase.com/dashboard](https://supabase.com/dashboard) → **New project**. Pick a region near your users (e.g. `eu-west-2` London or `eu-central-1` for Ghana) and save the database password somewhere safe.
 2. **Create the tables.** Either:
-   - **SQL Editor:** paste all of `supabase/migrations/20261206000000_init.sql` and press **Run**, then do the same with `supabase/migrations/20261208000000_analytics.sql` (usage records, review columns, Care Console settings); or
+   - **SQL Editor:** paste all of `supabase/migrations/20261206000000_init.sql` and press **Run**, then do the same with `supabase/migrations/20261208000000_analytics.sql` (usage records, review columns, Care Console settings) and `supabase/migrations/20261209000000_waitlist.sql` (the app waitlist); or
    - **CLI:** `npx supabase login`, `npx supabase link --project-ref <project-ref>`, then `npx supabase db push`.
 3. **Copy the keys** from **Project Settings → API Keys** into `.env` (and your host's secrets): `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`. Keep the secret key out of the browser, Git and chat.
 4. **Set up sign-in** (for check-in sync), under **Authentication**:
@@ -221,10 +229,25 @@ Without Supabase the app still runs, but ratings and reminders live in local fil
 
 Existing local ratings in `data/ratings.jsonl` aren't copied automatically; they were test data in development.
 
+## Deploy to Render (free, for testing)
+
+[`render.yaml`](render.yaml) sets up one free Render web service (Frankfurt, the closest region to Ghana) that builds the app and runs the server. It is for testing: the free plan sleeps after 15 minutes without visitors (the next visit takes up to a minute), its disk is wiped on every restart, and check-in reminders only go out while it is awake. Use Google Cloud Run for launch (see [Before launch](#before-launch)).
+
+1. **Supabase first.** Data must live in Supabase, because Render's free disk doesn't keep files. Create a free project (an EU region such as Frankfurt), then in **SQL Editor** run the files in `supabase/migrations/` in date order: `20261206000000_init.sql`, `20261208000000_analytics.sql`, `20261209000000_waitlist.sql`. Free projects pause after a week with no activity; restore them from the dashboard.
+2. **Push the branch** you want to test to GitHub.
+3. **Create the Blueprint.** In Render: **New → Blueprint**, connect GitHub, choose this repository and branch. Render reads `render.yaml` and asks for the values marked `sync: false`:
+   - Required: `ADMIN_PASSWORD` (a long one), `SUPABASE_URL`, `SUPABASE_SECRET_KEY` and `SUPABASE_PUBLISHABLE_KEY` (Supabase → **Project Settings → API keys**), `GEMINI_API_KEY` ([Google AI Studio](https://aistudio.google.com/apikey); on the free tier Google may use what is sent to improve its products, so test with made-up conversations only).
+   - Optional, can be left blank: `MAILTRAP_API_TOKEN` and `MAILTRAP_SENDER_EMAIL` (emails), `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` (reminders; make the pair with `npx web-push generate-vapid-keys`), `PUBLIC_URL` (only with a custom domain).
+   - `SESSION_SECRET` and `CRON_SECRET` are generated by Render.
+4. **Deploy** with **Apply**. The first build takes a few minutes. Later pushes to the branch deploy by themselves.
+5. **Supabase sign-in links.** In Supabase, **Authentication → URL Configuration**: set **Site URL** to the Render address (e.g. `https://aaa-helpline.onrender.com`) and add it under **Redirect URLs**.
+6. **Check it.** `/api/health` should show `"storage":"supabase"` and `"databaseOk":true`. Join at `/waitlist` and look for the row in Supabase's `waitlist` table and in `/admin`. Try a voice session (the microphone works because Render serves HTTPS) and the session email.
+7. **Optional own address.** Render → the service → **Settings → Custom Domains**: add e.g. `helpline.anyadvice.org`, create the CNAME record it shows at your domain host, then set `PUBLIC_URL` to that address and add it to Supabase's URL Configuration.
+
 ## Scripts
 
 - `npm run dev`: API (watch mode) and Vite dev server together.
-- `npm test` (69 tests, see [docs/TESTING.md](docs/TESTING.md)): usage-record validation, analytics (people, repeat use, session time, ratings), AI settings, risk detection by type, Ayuda's prompt rules, live captions, the policy text, crisis routing, chat validation, voice prompt safety, session tickets, one-email-per-session, rating tokens, counsellor matching, budget handling, availability, directory data, email escaping, admin cookies, the mood scale, support rules, insights and recommendation, the AI summary's safety floor, push address checks, reminder timing, the on-device log, the sync merge (notes never uploaded, deletes on other devices applied) and the local storage fallback.
+- `npm test` (83 tests, see [docs/TESTING.md](docs/TESTING.md)): usage-record validation, analytics (people, repeat use, session time, ratings), AI settings, risk detection by type, Ayuda's prompt rules, live captions, the policy text, crisis routing, chat validation, voice prompt safety, session tickets, one-email-per-session, rating tokens, counsellor matching, budget handling, availability, directory data, email escaping, admin cookies, the mood scale, support rules, insights and recommendation, the AI summary's safety floor, push address checks, reminder timing, the on-device log, the sync merge (notes never uploaded, deletes on other devices applied), the local storage fallback, and the app waitlist (form and survey checks, tokens, the launch date, Care Console totals, the waitlist emails).
 - `npm run typecheck`: TypeScript check.
 - `npm run build`: type-check, then build the client (`dist/client`) and server (`dist/server/index.js`).
 - `npm start`: run the built server.
@@ -239,6 +262,7 @@ Existing local ratings in `data/ratings.jsonl` aren't copied automatically; they
    - Voice and video go to Google Gemini. Review Google's data terms; the paid tier differs from the free tier.
    - Publish a privacy notice covering voice, video, on-device expression reading, emailed transcripts, and mood check-ins kept in the browser.
    - Facial expression reading can be sensitive. Keep it opt-in, as it is now.
+   - The waitlist collects names, emails and phone numbers with a consent tick and a one-click leave link. Decide with your lawyer whether to add double opt-in (confirming the email before counting it) and how long to keep the list after launch.
    - Usage records linked to an email are health-related personal data. The policy (section 9) explains them; have your lawyer confirm whether you also need a separate opt-in, and set a retention period (see [docs/TODO.md](docs/TODO.md)).
 5. **Email.** Verify a sending domain you control in Mailtrap (it gives you the SPF/DKIM records), set `MAILTRAP_API_TOKEN` and `MAILTRAP_SENDER_EMAIL`, and set `PUBLIC_URL`. Watch delivery in [Mailtrap Email Logs](https://mailtrap.io/sending/email_logs).
 6. **Storage.** Set up Supabase ([steps above](#set-up-supabase-data-storage)) so ratings, reminders and the one-email-per-session check survive restarts and work across several instances. Add check-in backup to your privacy notice (email address and check-ins without notes, stored in Supabase), and choose a Supabase region that suits your data-protection obligations (e.g. Ghana's Data Protection Act).

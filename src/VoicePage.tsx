@@ -32,6 +32,7 @@ import { talkActivity, trackActivity } from './analytics';
 import { CrisisContacts, Icon, LogoBadge, Sheet } from './ui';
 import { useCamera } from './useCamera';
 import { useLiveCall } from './useLiveCall';
+import { WaitlistLine } from './Waitlist';
 
 const CONSENT_KEY = 'aaa-voice-consent';
 
@@ -251,6 +252,7 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
                   </button>
                 ))}
               </div>
+              <WaitlistLine source="talk" />
             </div>
           )}
           {live && showCaptions && lastTwo.length === 0 && (
