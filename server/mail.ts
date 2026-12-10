@@ -11,7 +11,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { MailtrapClient } from 'mailtrap';
 import type { Transporter } from 'nodemailer';
-import { APP_DOWNLOAD_URL, BRAND, COMPANION_NAME, CRISIS_LINES, FIND_A_HELPLINE, counsellorProfileUrl } from '../shared/brand.js';
+import { APP_DOWNLOAD_URL, APP_LIVE, APP_NAME, BRAND, COMPANION_NAME, CRISIS_LINES, FIND_A_HELPLINE, counsellorProfileUrl } from '../shared/brand.js';
 import { concernLabel, formatLabel, nextOpening, type Counsellor } from '../shared/counsellors.js';
 
 export type TranscriptLine = { role: 'user' | 'assistant'; text: string };
@@ -68,7 +68,7 @@ async function getTransport(): Promise<Transporter> {
 }
 
 /** Sends one email with whichever provider is configured. Returns 'outbox' when saved locally in development. */
-export async function sendEmail(message: { to: string; subject: string; html: string; text: string }): Promise<'sent' | 'outbox'> {
+export async function sendEmail(message: { to: string; subject: string; html: string; text: string; category?: string }): Promise<'sent' | 'outbox'> {
   const provider = emailProvider();
 
   if (provider === 'mailtrap') {
@@ -80,7 +80,7 @@ export async function sendEmail(message: { to: string; subject: string; html: st
         subject: message.subject,
         html: message.html,
         text: message.text,
-        category: MAILTRAP_CATEGORY,
+        category: message.category ?? MAILTRAP_CATEGORY,
       });
     } catch (error) {
       // The SDK puts Mailtrap's reasons (e.g. unverified sender domain) in the error message; log them for the operator.
@@ -91,7 +91,8 @@ export async function sendEmail(message: { to: string; subject: string; html: st
 
   if (provider === 'smtp') {
     const from = process.env.SMTP_FROM || process.env.SMTP_USER;
-    await (await getTransport()).sendMail({ from: `${BRAND.product} <${from}>`, ...message });
+    const { category: _category, ...mail } = message;
+    await (await getTransport()).sendMail({ from: `${BRAND.product} <${from}>`, ...mail });
     return 'sent';
   }
 
@@ -119,6 +120,8 @@ export type SessionEmailInput = {
   transcript: TranscriptLine[] | null;
   /** Link to the safeguarding policy and terms of use, shown in the footer. */
   policyUrl?: string;
+  /** Until the app is in the stores, the app button links here instead (the in-app waitlist). */
+  waitlistUrl?: string;
 };
 
 function formatDuration(seconds: number): string {
@@ -134,6 +137,11 @@ export function buildSessionEmail(input: SessionEmailInput): { subject: string; 
   const stars = [1, 2, 3, 4, 5].map((score) => `
     <a href="${escape(input.rateUrl(score))}" style="display:inline-block;width:46px;height:46px;line-height:46px;margin:0 4px;border-radius:50%;border:1px solid ${LINE};background:#fff;color:${PLUM};font-size:18px;font-weight:700;text-decoration:none;text-align:center">${score}</a>`).join('');
 
+  const waitlist = !APP_LIVE && input.waitlistUrl;
+  const appCta = waitlist
+    ? { title: `The ${APP_NAME} is coming soon`, detail: 'Join the waitlist for early access to book licensed counsellors by chat, voice or video.', button: 'Join the waitlist', url: input.waitlistUrl! }
+    : { title: `Review full profiles and book in the ${APP_NAME}`, detail: 'See live availability, fees and client reviews, and book securely.', button: `Get the ${APP_NAME}`, url: APP_DOWNLOAD_URL };
+
   const counsellorsHtml = input.counsellors.length ? `
     <h2 style="margin:32px 0 12px;font-size:17px;color:${INK}">Counsellors ${COMPANION_NAME} suggested</h2>
     ${input.counsellors.map((c) => {
@@ -148,9 +156,9 @@ export function buildSessionEmail(input: SessionEmailInput): { subject: string; 
       </div>`;
     }).join('')}
     <div style="margin:14px 0 0;padding:16px;border-radius:14px;background:#fbf3fb;text-align:center">
-      <div style="font-weight:700;color:${INK}">Review full profiles and book in the ${BRAND.org} app</div>
-      <div style="margin:4px 0 12px;font-size:13px;color:${MUTED}">See live availability, fees and client reviews, and book securely.</div>
-      <a href="${escape(APP_DOWNLOAD_URL)}" style="display:inline-block;padding:11px 22px;border-radius:999px;background:${PLUM};color:#fff;font-weight:700;text-decoration:none">Get the ${BRAND.org} app</a>
+      <div style="font-weight:700;color:${INK}">${escape(appCta.title)}</div>
+      <div style="margin:4px 0 12px;font-size:13px;color:${MUTED}">${escape(appCta.detail)}</div>
+      <a href="${escape(appCta.url)}" style="display:inline-block;padding:11px 22px;border-radius:999px;background:${PLUM};color:#fff;font-weight:700;text-decoration:none">${escape(appCta.button)}</a>
     </div>
     <p style="margin:6px 0 0;font-size:12px;color:${MUTED}">Demo directory: these are sample profiles, not real professionals yet.</p>` : '';
 
@@ -204,7 +212,7 @@ export function buildSessionEmail(input: SessionEmailInput): { subject: string; 
     ...(input.counsellors.length ? [
       '', `Counsellors ${COMPANION_NAME} suggested (demo profiles):`,
       ...input.counsellors.map((c) => `- ${c.name}, ${c.title}. ★ ${c.rating.toFixed(1)} (${c.reviewCount} reviews), GH₵${c.priceGhs} per ${c.sessionMinutes} min. ${counsellorProfileUrl(c.id)}`),
-      `Review full profiles and book in the ${BRAND.org} app: ${APP_DOWNLOAD_URL}`,
+      `${appCta.title}. ${appCta.button}: ${appCta.url}`,
     ] : []),
     ...(input.transcript?.length ? ['', 'Your conversation:', ...input.transcript.map((l) => `${l.role === 'assistant' ? COMPANION_NAME : 'You'}: ${l.text}`)] : []),
     '',
@@ -233,4 +241,78 @@ export function parseTranscript(value: unknown): TranscriptLine[] | null {
     if (clean) lines.push({ role, text: clean });
   }
   return lines;
+}
+
+/* ── Waitlist confirmation ───────────────────────────────────────────────── */
+
+export type WaitlistEmailInput = {
+  name: string;
+  role: 'client' | 'professional';
+  position: number;
+  /** Opens the waitlist page on the survey. */
+  detailsUrl: string;
+  /** One-click link to leave the waitlist. */
+  leaveUrl: string;
+  /** The Mood and Talk pages, to use while waiting. */
+  appUrl: string;
+  policyUrl: string;
+};
+
+export function buildWaitlistEmail(input: WaitlistEmailInput): { subject: string; html: string; text: string } {
+  const first = input.name.trim() || 'there';
+  const pro = input.role === 'professional';
+  const subject = `You're on the ${APP_NAME} waitlist`;
+  const lead = pro
+    ? `Thank you for your interest in offering sessions on the ${APP_NAME}. We'll be in touch about verification and onboarding before we open to clients.`
+    : `Thank you for joining. We'll email you when early access opens, so you can book licensed counsellors and therapists by chat, voice or video, anonymously if you prefer.`;
+  const button = (href: string, label: string) => `<a href="${escape(href)}" style="display:inline-block;padding:11px 22px;border-radius:999px;background:${PLUM};color:#fff;font-weight:700;text-decoration:none">${escape(label)}</a>`;
+
+  const html = `<!doctype html><html><body style="margin:0;background:#f6f1f6;font-family:Inter,Segoe UI,Helvetica,Arial,sans-serif">
+  <div style="max-width:600px;margin:0 auto;padding:28px 16px">
+    <div style="padding:28px;border-radius:20px;background:#fff">
+      <table role="presentation" cellpadding="0" cellspacing="0"><tr>
+        <td style="width:44px;height:44px;border-radius:50%;background:${PLUM};color:#fff;text-align:center;font-weight:900;font-size:13px;letter-spacing:-.5px">${BRAND.badge}</td>
+        <td style="padding-left:12px;font-weight:800;font-size:17px;color:${INK}">${BRAND.org}</td>
+      </tr></table>
+      <h1 style="margin:26px 0 6px;font-size:24px;line-height:1.25;color:${INK}">You're on the list, ${escape(first)}!</h1>
+      <p style="margin:0;font-size:15px;line-height:1.6;color:${INK}">${escape(lead)}</p>
+
+      <div style="margin:24px 0 0;padding:22px 16px;border-radius:16px;background:#fbf3fb;text-align:center">
+        <div style="font-size:13px;color:${MUTED}">Your place in the queue</div>
+        <div style="margin:2px 0 0;font-size:40px;font-weight:800;color:${PLUM}">#${input.position}</div>
+      </div>
+
+      <h2 style="margin:28px 0 8px;font-size:17px;color:${INK}">${pro ? 'Tell us about your practice' : 'Help us shape the app'}</h2>
+      <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:${MUTED}">${pro
+        ? 'Five quick questions: what you work with, how you offer sessions, your usual fee and more.'
+        : 'Five quick, optional questions: what you would like help with, how you would like to meet, what you could pay and more. Under 2 minutes.'}</p>
+      ${button(input.detailsUrl, 'Take the survey')}
+
+      ${pro ? '' : `<h2 style="margin:28px 0 8px;font-size:17px;color:${INK}">While you wait</h2>
+      <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:${MUTED}">Check in with your mood, or talk things through with ${COMPANION_NAME}, our AI wellbeing companion. Free, private and available any time.</p>
+      <a href="${escape(input.appUrl)}" style="font-weight:700;color:${PLUM}">Open ${escape(BRAND.product)} →</a>`}
+    </div>
+    <p style="margin:16px 8px 0;font-size:11px;line-height:1.6;color:${MUTED};text-align:center">
+      You joined the ${escape(APP_NAME)} waitlist. We'll only email you about early access and the launch.
+      <br><a href="${escape(input.leaveUrl)}" style="color:${MUTED}">Leave the waitlist</a> · <a href="${escape(input.policyUrl)}" style="color:${MUTED}">Privacy and terms</a>
+      <br>If you need help right now, call ${escape(CRISIS_LINES[0].label)} on ${escape(CRISIS_LINES[0].phone)}, or 112 in an emergency.
+    </p>
+  </div></body></html>`;
+
+  const text = [
+    `You're on the list, ${first}!`,
+    '',
+    lead,
+    '',
+    `Your place in the queue: #${input.position}`,
+    '',
+    `${pro ? 'Tell us about your practice' : 'Help us shape the app'} (2-minute survey): ${input.detailsUrl}`,
+    ...(pro ? [] : ['', `While you wait, check in with your mood or talk with ${COMPANION_NAME}: ${input.appUrl}`]),
+    '',
+    `Leave the waitlist: ${input.leaveUrl}`,
+    `Privacy and terms: ${input.policyUrl}`,
+    `Need help right now? ${CRISIS_LINES[0].label}: ${CRISIS_LINES[0].phone}. Emergency: 112.`,
+  ].join('\n');
+
+  return { subject, html, text };
 }

@@ -108,7 +108,7 @@ export function SessionSummary({ summary, expressions, onClose, onOpenCounsellor
               {summary.counsellors.map((c) => <CounsellorCard key={c.id} counsellor={c} onOpen={onOpenCounsellor} />)}
             </div>
             <button type="button" className="browse-button" onClick={onBrowse}><Icon>groups</Icon> Browse all counsellors & therapists</button>
-            <AppCta />
+            <AppCta source="summary" />
             <p className="fine-print">Demo directory: sample profiles, not real professionals.</p>
           </div>
         )}

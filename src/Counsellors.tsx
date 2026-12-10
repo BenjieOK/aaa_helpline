@@ -1,20 +1,23 @@
 /**
  * Counsellor & therapist UI: compact cards, the full profile (availability,
  * fees, rating, testimonials), Ayuda's suggestions panel, the browsable
- * directory, and the "download the AnyAdvice app" call to action.
+ * directory, and the AnyAdvice app call to action (the waitlist until the app
+ * is in the stores).
  *
  * Data comes from shared/counsellors.ts (demo profiles). Booking happens in the
- * AnyAdvice app, so every view points people to anyadvice.org / the app.
+ * AnyAdvice app, so every view points people to the waitlist or the app.
  */
 import { useMemo, useState } from 'react';
 import {
-  APP_DOWNLOAD_URL, APP_STORE_URL, BRAND, COMPANION_NAME, PLAY_STORE_URL, counsellorProfileUrl,
+  APP_LIVE, APP_NAME, APP_STORE_URL, BRAND, COMPANION_NAME, PLAY_STORE_URL, counsellorProfileUrl,
 } from '../shared/brand';
+import type { WaitlistSource } from '../shared/waitlist';
 import {
   CONCERNS, COUNSELLORS, KIND_LABELS, KINDS, concernLabel, formatLabel, nextOpening, weeklyHours,
   type Counsellor, type CounsellorMatch, type ProfessionalKind,
 } from '../shared/counsellors';
 import { Icon, Sheet } from './ui';
+import { WaitlistAppCta } from './Waitlist';
 
 /** "Dr. Akosua Mensah" → "AM", for the avatar circle. */
 function initials(name: string) {
@@ -46,21 +49,23 @@ function Vitals({ counsellor }: { counsellor: Counsellor }) {
   );
 }
 
-/** Where to get the app and see the full profile. Store buttons appear only once their links are set in shared/brand.ts. */
-export function AppCta({ compact = false }: { compact?: boolean }) {
+/**
+ * Where to book. Until the app is in the stores (APP_LIVE in shared/brand.ts),
+ * this is the "coming soon" box that opens the waitlist; then it shows the
+ * store buttons.
+ */
+export function AppCta({ compact = false, source = 'counsellors' }: { compact?: boolean; source?: WaitlistSource }) {
+  if (!APP_LIVE) return <WaitlistAppCta compact={compact} source={source} />;
   return (
     <div className={`app-cta ${compact ? 'is-compact' : ''}`}>
       <span className="app-cta-icon"><Icon>install_mobile</Icon></span>
       <div className="app-cta-copy">
-        <strong>Book in the {BRAND.org} app</strong>
+        <strong>Book in the {APP_NAME}</strong>
         {!compact && <span>Download the app to review full profiles, see live availability and book a session securely, anonymously if you prefer.</span>}
       </div>
       <div className="app-cta-actions">
         {APP_STORE_URL && <a className="store-button" href={APP_STORE_URL} target="_blank" rel="noreferrer"><Icon>phone_iphone</Icon> App Store</a>}
         {PLAY_STORE_URL && <a className="store-button" href={PLAY_STORE_URL} target="_blank" rel="noreferrer"><Icon>android</Icon> Google Play</a>}
-        {!APP_STORE_URL && !PLAY_STORE_URL && (
-          <a className="store-button" href={APP_DOWNLOAD_URL} target="_blank" rel="noreferrer"><Icon>download</Icon> Get the app</a>
-        )}
       </div>
     </div>
   );

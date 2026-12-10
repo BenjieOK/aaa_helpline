@@ -7,6 +7,8 @@
  *   POST /api/ratings         saves a 1–5 rating from the survey link
  *   POST /api/feedback        saves a rating and review from the end of a session or check-in
  *   POST /api/activity        records session metadata for analytics (never content or notes; see activity.ts)
+ *   GET  /api/waitlist · POST /api/waitlist · POST /api/waitlist/details · POST /api/waitlist/leave
+ *                             the AnyAdvice app waitlist (see waitlist.ts)
  *   POST /api/chat            "Type instead" text chat (NVIDIA NIM if configured, otherwise Gemini)
  *   POST /api/mood/insights   AI summary of the person's mood check-ins for a period (not stored)
  *   GET  /api/reminders/config · POST /api/reminders · POST /api/reminders/remove · POST /api/reminders/test
@@ -15,6 +17,7 @@
  *   POST /api/admin/login · GET /api/admin/status · POST /api/admin/logout   Care Console
  *   GET  /api/admin/analytics?days= · POST /api/admin/analytics/summary · GET /api/admin/sessions.csv
  *   GET · PUT · DELETE /api/admin/settings   AI models and voice (settings.ts)
+ *   GET  /api/admin/waitlist · GET /api/admin/waitlist.csv · DELETE /api/admin/waitlist?email= · PUT /api/admin/waitlist/launch
  *   GET  /api/config          public settings for the browser (Supabase URL + publishable key)
  *   POST /api/account/delete  deletes a check-in sync account and its backup (Bearer Supabase access token)
  *   GET  /api/health          readiness check (never returns secrets)
@@ -43,10 +46,16 @@ import { getSettings, listModels, parseSettings, resetSettings, saveSettings, VO
 import { forgetEmail, parseActivity, readActivity, saveActivity } from './activity.js';
 import { computeAnalytics } from './analytics.js';
 import { writeAdminBrief } from './admin-summary.js';
-import { buildSessionEmail, emailProvider, isEmailConfigured, parseTranscript, sendEmail } from './mail.js';
+import { buildSessionEmail, buildWaitlistEmail, emailProvider, isEmailConfigured, parseTranscript, sendEmail } from './mail.js';
+import { countryName } from '../shared/countries.js';
+import { countStart, getLaunch, joinWaitlist, leaveWaitlist, parseDetails, parseJoin, parseLaunch, readWaitlist, saveLaunch, updateWaitlist, waitlistCount, waitlistStats } from './waitlist.js';
+import {
+  WAITLIST_AGES, WAITLIST_FORMATS, WAITLIST_FREQUENCY, WAITLIST_HEARD, WAITLIST_INTERESTS, WAITLIST_LICENCE, WAITLIST_PAYMENT, WAITLIST_SOURCES,
+  budgetLabel, formatLabel as waitlistFormatLabel, interestLabel, labelOf, licenceLabel,
+} from '../shared/waitlist.js';
 import { parseRating, ratingSummary, readRatings, saveRating, type RatingKind } from './ratings.js';
 import { checkDatabase, claimSessionEmail, deleteAccount, releaseSessionEmail, publicSupabaseConfig, storageProvider } from './db.js';
-import { newSessionTicket, ratingToken, readRatingToken, readSessionTicket } from './tickets.js';
+import { newSessionTicket, ratingToken, readRatingToken, readSessionTicket, readWaitlistToken, waitlistToken } from './tickets.js';
 import { detectRisk, parseChatMessages, RISK_RESPONSES } from './safety.js';
 import { textInstructions } from './companion.js';
 import { generateInsight, parseInsightRequest } from './insights.js';
@@ -134,6 +143,14 @@ const adminAiLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'You have asked for several summaries quickly. Please try again in a few minutes.' },
+});
+
+const waitlistLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many sign-ups from this connection. Please try again in a few minutes.' },
 });
 
 const EMAIL_PATTERN = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[a-z]{2,}$/i;
@@ -264,6 +281,7 @@ app.post(SESSION_EMAIL_PATH, emailLimiter, express.json({ limit: '400kb' }), asy
     counsellors: counsellorsById(body.counsellorIds),
     transcript,
     policyUrl: `${origin}/safeguarding`,
+    waitlistUrl: `${origin}/waitlist?from=email`,
   });
   try {
     const delivery = await sendEmail({ to: email, ...message });
@@ -339,6 +357,121 @@ app.post('/api/activity', activityLimiter, async (request, response) => {
   } catch (error) {
     console.error('Saving activity failed:', error instanceof Error ? error.message : 'Unknown error');
     response.status(503).json({ error: 'Not saved.' });
+  }
+});
+
+/* ── The AnyAdvice app waitlist (waitlist.ts) ────────────────────────────── */
+
+const canSign = () => SESSION_SECRET.length >= 32;
+
+/** Logs a waitlist error; when the table is missing, says how to create it. */
+function logWaitlistError(what: string, error: unknown) {
+  const message = error instanceof Error ? error.message : 'Unknown error';
+  console.error(`${what}:`, message);
+  if (/schema cache|does not exist|relation .*waitlist/i.test(message)) {
+    console.error('  → The waitlist table is missing. In Supabase, open SQL Editor, paste all of supabase/migrations/20261209000000_waitlist.sql and press Run. No restart needed.');
+  }
+}
+
+/** How many people have joined, and the launch date for the countdown. Cached briefly. */
+app.get('/api/waitlist', activityLimiter, async (_request, response) => {
+  try {
+    const [total, launchAt] = await Promise.all([waitlistCount(), getLaunch()]);
+    response.setHeader('Cache-Control', 'public, max-age=20');
+    response.json({ total: total + countStart(), launchAt });
+  } catch (error) {
+    logWaitlistError('Waitlist count failed', error);
+    response.status(503).json({ error: 'Not available.' });
+  }
+});
+
+/**
+ * Joins the waitlist and emails a confirmation. Joining again with the same
+ * email changes nothing and sends nothing. A token comes back only for a new
+ * sign-up, so nobody can change someone else's entry by typing their email.
+ */
+app.post('/api/waitlist', waitlistLimiter, async (request, response) => {
+  const body = (request.body ?? {}) as Record<string, unknown>;
+  // A hidden field people never see; bots fill it in.
+  if (typeof body.website === 'string' && body.website.trim()) {
+    response.json({ already: false, position: null, total: null, token: null, emailed: false });
+    return;
+  }
+  const entry = parseJoin(body);
+  if ('error' in entry) {
+    response.status(400).json({ error: entry.error });
+    return;
+  }
+  try {
+    const joined = await joinWaitlist(entry);
+    // The public count and places start from WAITLIST_COUNT_START (shared/brand.ts).
+    const start = countStart();
+    const result = { ...joined, position: joined.position + start, total: joined.total + start };
+    if (result.already) {
+      response.json({ already: true, position: null, total: result.total, token: null, emailed: false });
+      return;
+    }
+    const token = canSign() ? waitlistToken(entry.email, SESSION_SECRET) : null;
+    let emailed = false;
+    if (token && (isEmailConfigured() || !isProduction)) {
+      const origin = publicOrigin(request);
+      const message = buildWaitlistEmail({
+        name: entry.firstName,
+        role: entry.role,
+        position: result.position,
+        detailsUrl: `${origin}/waitlist?t=${encodeURIComponent(token)}&r=${entry.role}`,
+        leaveUrl: `${origin}/waitlist?leave=${encodeURIComponent(token)}`,
+        appUrl: `${origin}/`,
+        policyUrl: `${origin}/safeguarding`,
+      });
+      try {
+        await sendEmail({ to: entry.email, ...message, category: 'Waitlist' });
+        emailed = true;
+      } catch (error) {
+        // They're on the list either way; the email is a courtesy.
+        console.error('Waitlist email failed:', error instanceof Error ? error.message : 'Unknown error');
+      }
+    }
+    response.json({ already: false, position: result.position, total: result.total, token, emailed });
+  } catch (error) {
+    logWaitlistError('Joining waitlist failed', error);
+    response.status(503).json({ error: "We couldn't add you just now. Please try again in a moment." });
+  }
+});
+
+/** Optional details after joining (from the success screen or the email link). */
+app.post('/api/waitlist/details', waitlistLimiter, async (request, response) => {
+  const email = canSign() ? readWaitlistToken(request.body?.token, SESSION_SECRET) : null;
+  if (!email) {
+    response.status(400).json({ error: 'This link is not valid.' });
+    return;
+  }
+  try {
+    const saved = await updateWaitlist(email, parseDetails(request.body));
+    if (!saved) {
+      response.status(404).json({ error: "This email isn't on the waitlist any more." });
+      return;
+    }
+    response.json({ saved: true });
+  } catch (error) {
+    logWaitlistError('Waitlist details failed', error);
+    response.status(503).json({ error: 'Not saved. Please try again.' });
+  }
+});
+
+/** The "Leave the waitlist" link in the confirmation email. */
+app.post('/api/waitlist/leave', waitlistLimiter, async (request, response) => {
+  const email = canSign() ? readWaitlistToken(request.body?.token, SESSION_SECRET) : null;
+  if (!email) {
+    response.status(400).json({ error: 'This link is not valid.' });
+    return;
+  }
+  try {
+    await leaveWaitlist(email);
+    response.json({ left: true });
+  } catch (error) {
+    logWaitlistError('Leaving waitlist failed', error);
+    response.status(503).json({ error: 'That did not work. Please try again.' });
   }
 });
 
@@ -512,7 +645,10 @@ app.post('/api/account/delete', reminderLimiter, async (request, response) => {
       response.status(401).json({ error: 'Your sign-in has expired. Please sign in again, then delete your account.' });
       return;
     }
-    if (deleted.email) await forgetEmail(deleted.email).catch((error: unknown) => console.error('Unlinking activity failed:', error instanceof Error ? error.message : error));
+    if (deleted.email) {
+      await forgetEmail(deleted.email).catch((error: unknown) => console.error('Unlinking activity failed:', error instanceof Error ? error.message : error));
+      await leaveWaitlist(deleted.email).catch((error: unknown) => console.error('Leaving waitlist failed:', error instanceof Error ? error.message : error));
+    }
     response.json({ deleted: true });
   } catch (error) {
     console.error('Account delete failed:', error instanceof Error ? error.message : error);
@@ -634,6 +770,80 @@ app.get('/api/admin/sessions.csv', requireAdmin, async (request, response) => {
   }
 });
 
+/* Waitlist in the Care Console. */
+async function loadWaitlist() {
+  const [list, activity] = await Promise.all([readWaitlist(), readActivity().catch(() => [])]);
+  return waitlistStats(list, activity, { sources: WAITLIST_SOURCES, interests: WAITLIST_INTERESTS, formats: WAITLIST_FORMATS, licence: WAITLIST_LICENCE });
+}
+
+app.get('/api/admin/waitlist', requireAdmin, async (_request, response) => {
+  try {
+    response.setHeader('Cache-Control', 'no-store');
+    const [stats, launchAt] = await Promise.all([loadWaitlist(), getLaunch()]);
+    response.json({ ...stats, launchAt, countStart: countStart() });
+  } catch (error) {
+    console.error('Waitlist failed:', error instanceof Error ? error.message : error);
+    response.status(503).json({ error: 'The waitlist could not be loaded. If you use Supabase, run supabase/migrations/20261209000000_waitlist.sql.' });
+  }
+});
+
+app.get('/api/admin/waitlist.csv', requireAdmin, async (_request, response) => {
+  try {
+    const { entries } = await loadWaitlist();
+    const cell = (value: unknown) => {
+      const text = value === undefined || value === null ? '' : String(value);
+      return `"${(/^[=+\-@]/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`;
+    };
+    const start = countStart();
+    const lines = [['signup', 'place_shown', 'joined_at', 'first_name', 'last_name', 'country', 'email', 'phone', 'role', 'source', 'interests', 'formats', 'frequency', 'payment', 'budget_or_fee_ghs', 'age', 'heard_from', 'licence', 'notes', 'survey_at', 'used_talk_or_mood', 'sessions'].join(',')];
+    for (const e of [...entries].reverse()) {
+      lines.push([
+        e.position, e.position + start, e.joinedAt, e.firstName, e.lastName, countryName(e.country), e.email, e.phone, e.role, WAITLIST_SOURCES[e.source], e.interests.map(interestLabel).join('; '), e.formats.map(waitlistFormatLabel).join('; '),
+        labelOf(WAITLIST_FREQUENCY, e.frequency), labelOf(WAITLIST_PAYMENT, e.payment), e.budget && budgetLabel(e.budget), labelOf(WAITLIST_AGES, e.age), labelOf(WAITLIST_HEARD, e.heard),
+        e.licence && licenceLabel(e.licence), e.notes, e.surveyAt, e.usedApp ? 'yes' : 'no', e.sessions,
+      ].map(cell).join(','));
+    }
+    response.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    response.setHeader('Content-Disposition', `attachment; filename="anyadvice-waitlist-${new Date().toISOString().slice(0, 10)}.csv"`);
+    response.setHeader('Cache-Control', 'no-store');
+    response.send(`﻿${lines.join('\r\n')}`);
+  } catch (error) {
+    console.error('Waitlist CSV failed:', error instanceof Error ? error.message : error);
+    response.status(503).json({ error: 'The export could not be created.' });
+  }
+});
+
+/** The launch date for the countdown on the waitlist. null hides it. */
+app.put('/api/admin/waitlist/launch', requireAdmin, async (request, response) => {
+  const raw = request.body?.launchAt;
+  const launchAt = raw === null || raw === '' ? null : parseLaunch(raw);
+  if (raw && !launchAt) {
+    response.status(400).json({ error: 'Choose a valid date.' });
+    return;
+  }
+  try {
+    response.json({ launchAt: await saveLaunch(launchAt) });
+  } catch (error) {
+    console.error('Saving launch date failed:', error instanceof Error ? error.message : error);
+    response.status(503).json({ error: 'Not saved. If you use Supabase, run supabase/migrations/20261208000000_analytics.sql.' });
+  }
+});
+
+/** Removes someone (for example when they ask by email). */
+app.delete('/api/admin/waitlist', requireAdmin, async (request, response) => {
+  const email = typeof request.query.email === 'string' ? request.query.email.trim().toLowerCase() : '';
+  if (!EMAIL_PATTERN.test(email)) {
+    response.status(400).json({ error: 'Invalid email.' });
+    return;
+  }
+  try {
+    response.json({ removed: await leaveWaitlist(email) });
+  } catch (error) {
+    console.error('Waitlist remove failed:', error instanceof Error ? error.message : error);
+    response.status(503).json({ error: 'Could not remove.' });
+  }
+});
+
 app.get('/api/admin/settings', requireAdmin, async (_request, response) => {
   const [settings, models] = await Promise.all([getSettings(), listModels(process.env.GEMINI_API_KEY)]);
   response.setHeader('Cache-Control', 'no-store');
@@ -675,7 +885,8 @@ app.use('/api', (_request, response) => {
 
 /* Serve the built React app; any non-API path returns index.html (client-side routes /, /mood, /talk, /rate, /admin). */
 const clientDirectory = resolve(process.cwd(), 'dist/client');
-app.use(express.static(clientDirectory, { index: false }));
+// redirect: false, so /waitlist stays /waitlist (public/waitlist/ holds its photos).
+app.use(express.static(clientDirectory, { index: false, redirect: false }));
 app.get(/.*/, (_request, response) => {
   response.sendFile(resolve(clientDirectory, 'index.html'));
 });

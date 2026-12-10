@@ -49,6 +49,18 @@ Last full review: 8 December 2026. `TODO(launch)` comments in the code point her
 - [ ] Emails in usage records are typed by the person and not verified. If that matters, link only verified emails (backup sign-in).
 - [ ] Let people ask to see or delete their usage records from the app, not only by contacting us.
 
+### App waitlist
+
+- [ ] **Run the waitlist migration** (`supabase/migrations/20261209000000_waitlist.sql`) in Supabase. Until then, sign-ups go to a local file that Cloud Run deletes on restart.
+- [ ] **One list, not two.** anyadvice.org has its own waitlist form (first and last name, email, phone, then a survey). Decide which list is the master. Options: point the site's **Join the Waitlist** buttons at `https://<helpline address>/waitlist?from=page`, or import the site's list into the `waitlist` table, or forward sign-ups to the site's Django backend (`POST /api/register` and `POST /api/survey` in the aaa-waitlist repo). The survey's choices now match the site's (counselling types, payment, GHS 100–500+ price, format and frequency, age, how they heard, notes), so the two lists' answers can be merged.
+- [ ] **Launch date.** The helpline counts down to 14 February 2027 (change it in Care Console → Waitlist → **Launch date**). The anyadvice.org countdown (`static/script.js`, `LAUNCH_DATE`) still points at 11 September 2026, which has passed: update it to match.
+- [ ] **Survey notes are free text.** People are asked not to include health details, but some will. Read them only for planning, and include them in any data request or deletion.
+- [ ] The tap-through app demo (on `/waitlist` and behind **Preview the app** in the pop-up) uses an invented counsellor ("Adjoa M.") with the photo from anyadvice.org's phone, and the five faces beside the count are the site's four avatar photos plus the app's welcome image (`public/waitlist/`). Confirm the photo licences cover this use, and check the demo's wording with a counsellor, and swap in real screens once the app exists (or keep the "demo" label).
+- [ ] **Starting count.** The public count and queue places start at 10 (`WAITLIST_COUNT_START`). Set it to 0 once the real list is bigger, or if you'd rather show real numbers only.
+- [ ] Lawyer to confirm the consent wording, whether double opt-in is needed, and how long to keep the list after launch (suggest: delete 6 months after launch unless the person signs up).
+- [ ] Verify professionals' registration with the Ghana Psychology Council before onboarding; the waitlist answer is self-reported.
+- [ ] When the app is in the stores, set `APP_STORE_URL` / `PLAY_STORE_URL` in `shared/brand.ts`; the waitlist prompts switch to store buttons. Then email the list (export CSV from the Care Console).
+
 ### Engineering
 
 - [ ] Browser tests (Playwright) for the main journeys in [TESTING.md](TESTING.md#manual-qa): consent, policy pop-up, captions moving on, email form.

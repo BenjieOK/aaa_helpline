@@ -1,0 +1,57 @@
+# Render Blueprint for testing on Render's free plan.
+# One web service builds the app, then runs the Express server, which serves
+# the API, the React pages, /waitlist and /admin.
+#
+# Use: Render dashboard → New → Blueprint → choose this repository and branch.
+# Render asks for every value marked `sync: false` the first time; you can
+# leave the optional ones blank and add them later under Environment.
+# Steps and limits: README.md → "Deploy to Render (free, for testing)".
+#
+# Never put a key or password in this file: it is committed to git.
+
+services:
+  - type: web
+    name: aaa-helpline
+    runtime: node
+    plan: free # sleeps after 15 minutes without visitors; the next visit takes up to a minute
+    region: frankfurt # the closest Render region to Ghana; choose a Supabase region near it too
+    buildCommand: npm ci --include=dev && npm run build # dev tools (TypeScript, Vite, esbuild) are needed to build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+
+      # Created by Render; nobody needs to type these.
+      - key: SESSION_SECRET # signs Care Console logins and waitlist links
+        generateValue: true
+      - key: CRON_SECRET # for POST /api/reminders/run
+        generateValue: true
+
+      # Required.
+      - key: ADMIN_PASSWORD # the Care Console (/admin) password; use a long one
+        sync: false
+      - key: SUPABASE_URL # Supabase → Project Settings → API
+        sync: false
+      - key: SUPABASE_SECRET_KEY # server only; never in the browser
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY # for "Back up my check-ins" sign-in
+        sync: false
+      - key: GEMINI_API_KEY # Google AI Studio; test with made-up conversations on the free tier
+        sync: false
+
+      # Optional: leave blank to skip.
+      - key: MAILTRAP_API_TOKEN # without it, no emails are sent
+        sync: false
+      - key: MAILTRAP_SENDER_EMAIL # the demo sender only delivers to your own Mailtrap address
+        sync: false
+      - key: VAPID_PUBLIC_KEY # check-in reminders: npx web-push generate-vapid-keys
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT # mailto: address for the push service
+        sync: false
+      - key: PUBLIC_URL # only for a custom domain, e.g. https://helpline.anyadvice.org (otherwise the Render address is used)
+        sync: false

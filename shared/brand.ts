@@ -27,6 +27,29 @@ export const APP_STORE_URL = '';
 export const PLAY_STORE_URL = '';
 
 /**
+ * Until a store link is set, the app isn't out yet: every "Get the app" button
+ * becomes "Join the waitlist" and opens the in-app sign-up (src/Waitlist.tsx).
+ * Once a store link is set, the store buttons show instead.
+ */
+export const APP_LIVE = Boolean(APP_STORE_URL || PLAY_STORE_URL);
+export const APP_NAME = `${BRAND.org} app`;
+
+/**
+ * The launch the waitlist counts down to: 14 February 2027, midnight in Ghana
+ * (GMT). A date saved in Care Console → Waitlist, or APP_LAUNCH_AT on the
+ * server, replaces it.
+ */
+export const DEFAULT_LAUNCH_AT = '2027-02-14T00:00:00Z';
+
+/**
+ * The public waitlist count and queue places start from this number, so the
+ * first person to join sees "11 people" and "#11". The Care Console shows the
+ * real number of sign-ups. WAITLIST_COUNT_START on the server replaces it; 0
+ * shows real numbers only.
+ */
+export const WAITLIST_COUNT_START = 10;
+
+/**
  * Link to a counsellor on anyadvice.org. The site has no profile pages yet, so
  * this opens the home page with the counsellor's id; update the pattern once
  * profile pages exist (e.g. `${BRAND.website}/counsellors/${id}`).
@@ -62,8 +85,8 @@ export const LEGAL = {
   /** A monitored inbox for safeguarding concerns and complaints. Empty = point people to the website. */
   safeguardingEmail: '',
   /** Shown on the policy; change when the text changes. */
-  policyVersion: '1.0',
-  policyEffective: '8 December 2026',
+  policyVersion: '1.1',
+  policyEffective: '9 December 2026',
   /** People must be at least this old to use the service on their own. */
   minimumAge: 18,
 } as const;
