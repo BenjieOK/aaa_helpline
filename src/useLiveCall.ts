@@ -145,8 +145,8 @@ export function useLiveCall({ captureFrame }: Options) {
             crisisTrained: c.crisisTrained,
           })),
           note: matches.length
-            ? `Demo profiles. Profiles, availability and reviews are on screen; the person can review full profiles and book in the ${BRAND.org} app from ${BRAND.website.replace(/^https?:\/\//, '')}.`
-            : `No close match; suggest browsing the directory or downloading the ${BRAND.org} app.`,
+            ? `Verified professionals. Profiles, availability and reviews are on screen; the person can review full profiles and book in the ${BRAND.org} app.`
+            : `No close match in the directory. Do not invent anyone. Suggest browsing the directory (the people icon), or their doctor or clinic.`,
         },
       };
     });

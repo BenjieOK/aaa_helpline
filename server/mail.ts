@@ -13,6 +13,8 @@ import type { MailtrapClient } from 'mailtrap';
 import type { Transporter } from 'nodemailer';
 import { APP_DOWNLOAD_URL, APP_LIVE, APP_NAME, BRAND, COMPANION_NAME, CRISIS_LINES, FIND_A_HELPLINE, counsellorProfileUrl } from '../shared/brand.js';
 import { concernLabel, formatLabel, nextOpening, type Counsellor } from '../shared/counsellors.js';
+import { MOOD_EMOJI, MOOD_LEVELS } from '../shared/mood.js';
+import { minuteLabel } from '../shared/reminders.js';
 
 export type TranscriptLine = { role: 'user' | 'assistant'; text: string };
 export type EmailProvider = 'mailtrap' | 'smtp' | 'none';
@@ -68,7 +70,7 @@ async function getTransport(): Promise<Transporter> {
 }
 
 /** Sends one email with whichever provider is configured. Returns 'outbox' when saved locally in development. */
-export async function sendEmail(message: { to: string; subject: string; html: string; text: string; category?: string }): Promise<'sent' | 'outbox'> {
+export async function sendEmail(message: { to: string; subject: string; html: string; text: string; category?: string; headers?: Record<string, string> }): Promise<'sent' | 'outbox'> {
   const provider = emailProvider();
 
   if (provider === 'mailtrap') {
@@ -81,6 +83,7 @@ export async function sendEmail(message: { to: string; subject: string; html: st
         html: message.html,
         text: message.text,
         category: message.category ?? MAILTRAP_CATEGORY,
+        ...(message.headers ? { headers: message.headers } : {}),
       });
     } catch (error) {
       // The SDK puts Mailtrap's reasons (e.g. unverified sender domain) in the error message; log them for the operator.
@@ -149,18 +152,17 @@ export function buildSessionEmail(input: SessionEmailInput): { subject: string; 
       return `
       <div style="margin:0 0 10px;padding:14px 16px;border:1px solid ${LINE};border-radius:14px">
         <div style="font-weight:700;color:${INK}">${escape(c.name)} <span style="font-weight:400;color:${MUTED}">· ${escape(c.title)}</span></div>
-        <div style="margin-top:4px;font-size:14px;color:${INK}">★ ${c.rating.toFixed(1)} <span style="color:${MUTED}">(${c.reviewCount} reviews)</span> · GH₵${c.priceGhs} per ${c.sessionMinutes} min${c.slidingScale ? ' · sliding scale' : ''}</div>
+        <div style="margin-top:4px;font-size:14px;color:${INK}">${c.reviewCount > 0 ? `★ ${c.rating.toFixed(1)} <span style="color:${MUTED}">(${c.reviewCount} reviews)</span>` : 'New'} · GH₵${c.priceGhs} per ${c.sessionMinutes} min${c.slidingScale ? ' · sliding scale' : ''}</div>
         <div style="margin-top:4px;font-size:13px;color:${MUTED}">${escape(c.specialties.slice(0, 4).map(concernLabel).join(', '))}</div>
         <div style="margin-top:4px;font-size:13px;color:${MUTED}">${escape(c.formats.map(formatLabel).join(' · '))} · ${escape(c.languages.join(', '))}${opening ? ` · Next opening: ${escape(opening.label)} (Ghana time)` : ''}</div>
-        <a href="${escape(counsellorProfileUrl(c.id))}" style="display:inline-block;margin-top:8px;font-size:13px;font-weight:700;color:${PLUM}">View profile and reviews on ${escape(BRAND.website.replace(/^https?:\/\//, ''))} →</a>
+        <a href="${escape(counsellorProfileUrl(c.id))}" style="display:inline-block;margin-top:8px;font-size:13px;font-weight:700;color:${PLUM}">View profile and reviews →</a>
       </div>`;
     }).join('')}
     <div style="margin:14px 0 0;padding:16px;border-radius:14px;background:#fbf3fb;text-align:center">
       <div style="font-weight:700;color:${INK}">${escape(appCta.title)}</div>
       <div style="margin:4px 0 12px;font-size:13px;color:${MUTED}">${escape(appCta.detail)}</div>
       <a href="${escape(appCta.url)}" style="display:inline-block;padding:11px 22px;border-radius:999px;background:${PLUM};color:#fff;font-weight:700;text-decoration:none">${escape(appCta.button)}</a>
-    </div>
-    <p style="margin:6px 0 0;font-size:12px;color:${MUTED}">Demo directory: these are sample profiles, not real professionals yet.</p>` : '';
+    </div>` : '';
 
   const transcriptHtml = input.transcript?.length ? `
     <h2 style="margin:32px 0 12px;font-size:17px;color:${INK}">Your conversation</h2>
@@ -210,8 +212,8 @@ export function buildSessionEmail(input: SessionEmailInput): { subject: string; 
     'How helpful was this session? Choose 1 (not helpful) to 5 (very helpful):',
     ...[1, 2, 3, 4, 5].map((score) => `${score}: ${input.rateUrl(score)}`),
     ...(input.counsellors.length ? [
-      '', `Counsellors ${COMPANION_NAME} suggested (demo profiles):`,
-      ...input.counsellors.map((c) => `- ${c.name}, ${c.title}. ★ ${c.rating.toFixed(1)} (${c.reviewCount} reviews), GH₵${c.priceGhs} per ${c.sessionMinutes} min. ${counsellorProfileUrl(c.id)}`),
+      '', `Counsellors ${COMPANION_NAME} suggested:`,
+      ...input.counsellors.map((c) => `- ${c.name}, ${c.title}. ${c.reviewCount > 0 ? `★ ${c.rating.toFixed(1)} (${c.reviewCount} reviews)` : 'New'}, GH₵${c.priceGhs} per ${c.sessionMinutes} min. ${counsellorProfileUrl(c.id)}`),
       `${appCta.title}. ${appCta.button}: ${appCta.url}`,
     ] : []),
     ...(input.transcript?.length ? ['', 'Your conversation:', ...input.transcript.map((l) => `${l.role === 'assistant' ? COMPANION_NAME : 'You'}: ${l.text}`)] : []),
@@ -392,4 +394,167 @@ export function buildApplicationAlertEmail(input: { profession: string; consoleU
     <a href="${escape(input.consoleUrl)}" style="display:inline-block;padding:11px 22px;border-radius:999px;background:${PLUM};color:#fff;font-weight:700;text-decoration:none">Review in the Care Console</a>
   </div></div></body></html>`;
   return { subject, html, text: `A ${input.profession.toLowerCase()} has applied to offer sessions. ${input.open} open. Review: ${input.consoleUrl}` };
+}
+
+/* ── Check-in reminders by email ─────────────────────────────────────────── */
+
+type ReminderFooter = {
+  /** Stops these emails (asks to confirm on the page, so link scanners can't). */
+  stopUrl: string;
+  /** Opens the app's reminder settings to change times. */
+  manageUrl: string;
+  policyUrl: string;
+};
+
+const button = (href: string, label: string) =>
+  `<a href="${escape(href)}" style="display:inline-block;padding:12px 24px;border-radius:999px;background:${PLUM};color:#fff;font-weight:700;font-size:15px;text-decoration:none">${escape(label)}</a>`;
+
+/** The branded frame shared by the reminder emails: hidden preview text, logo, card, footer. */
+function reminderShell(input: { preheader: string; body: string; footer: string }): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${escape(BRAND.product)}</title></head>
+<body style="margin:0;background:#f6f1f6;font-family:Inter,Segoe UI,Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">${escape(input.preheader)}${'&#8204;&nbsp;'.repeat(40)}</div>
+  <div style="max-width:560px;margin:0 auto;padding:28px 14px">
+    <div style="padding:28px 24px;border-radius:22px;background:#fff">
+      <table role="presentation" cellpadding="0" cellspacing="0"><tr>
+        <td style="width:40px;height:40px;border-radius:50%;background:${PLUM};color:#fff;text-align:center;font-weight:900;font-size:12px;letter-spacing:-.5px">${BRAND.badge}</td>
+        <td style="padding-left:12px;font-weight:800;font-size:16px;color:${INK}">${escape(BRAND.product)}</td>
+      </tr></table>
+      ${input.body}
+    </div>
+    <p style="margin:16px 8px 0;font-size:11px;line-height:1.7;color:${MUTED};text-align:center">${input.footer}
+      <br>If you need help right now, call ${escape(CRISIS_LINES[0].label)} on ${escape(CRISIS_LINES[0].phone)}, or 112 in an emergency.
+    </p>
+  </div></body></html>`;
+}
+
+function footerLinks(input: ReminderFooter, why: string): string {
+  return `${escape(why)}
+      <br><a href="${escape(input.stopUrl)}" style="color:${MUTED}">Stop these emails</a> · <a href="${escape(input.manageUrl)}" style="color:${MUTED}">Change times</a> · <a href="${escape(input.policyUrl)}" style="color:${MUTED}">Privacy</a>`;
+}
+
+/** Eight tappable faces, two rows of four, each opening the check-in at that level. */
+function faceGrid(faceUrl: (level: number) => string): string {
+  const cell = (i: number) => {
+    const level = MOOD_LEVELS[i];
+    return `<td width="25%" align="center" valign="top" style="padding:8px 2px">
+        <a href="${escape(faceUrl(i))}" title="I feel ${escape(level.label.toLowerCase())}" style="text-decoration:none;color:${INK};display:block">
+          <span style="display:inline-block;width:56px;height:56px;line-height:56px;border-radius:50%;background:${level.a};font-size:30px;text-align:center">${MOOD_EMOJI[i]}</span>
+          <span style="display:block;margin-top:6px;font-size:12px;line-height:1.3;font-weight:600;color:${INK}">${escape(level.label)}</span>
+        </a></td>`;
+  };
+  const row = (from: number) => `<tr>${[0, 1, 2, 3].map((k) => cell(from + k)).join('')}</tr>`;
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:18px 0 4px">${row(0)}${row(4)}</table>`;
+}
+
+export type ContactPrefsSummary = { daily: boolean; dailyMinute: number; weekly: boolean };
+
+const prefsLines = (prefs: ContactPrefsSummary) => [
+  ...(prefs.daily ? [`A check-in reminder every day at ${minuteLabel(prefs.dailyMinute)}`] : []),
+  ...(prefs.weekly ? ['A short summary of your week, on Sunday evenings'] : []),
+];
+
+/** Double opt-in: nothing is sent until the person confirms. */
+export function buildReminderConfirmEmail(input: { confirmUrl: string; prefs: ContactPrefsSummary; policyUrl: string }): { subject: string; html: string; text: string } {
+  const subject = 'Confirm your check-in reminders';
+  const lines = prefsLines(input.prefs);
+  const body = `
+      <h1 style="margin:24px 0 8px;font-size:23px;line-height:1.3;color:${INK}">One tap to turn on your reminders</h1>
+      <p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:${INK}">You asked ${escape(BRAND.product)} for:</p>
+      <ul style="margin:0 0 20px;padding-left:20px;font-size:15px;line-height:1.7;color:${INK}">${lines.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>
+      ${button(input.confirmUrl, 'Confirm reminders')}
+      <p style="margin:18px 0 0;font-size:13px;line-height:1.6;color:${MUTED}">This link works for 3 days. If you didn't ask for this, ignore this email and you won't hear from us.</p>`;
+  const html = reminderShell({
+    preheader: 'Confirm to start getting gentle check-in reminders.',
+    body,
+    footer: `Someone (hopefully you) entered this address in ${escape(BRAND.product)}. <a href="${escape(input.policyUrl)}" style="color:${MUTED}">Privacy</a>`,
+  });
+  const text = [
+    'One tap to turn on your reminders',
+    '',
+    `You asked ${BRAND.product} for:`,
+    ...lines.map((line) => `- ${line}`),
+    '',
+    `Confirm: ${input.confirmUrl}`,
+    '',
+    "This link works for 3 days. If you didn't ask for this, ignore this email and you won't hear from us.",
+    `Need help right now? ${CRISIS_LINES[0].label}: ${CRISIS_LINES[0].phone}. Emergency: 112.`,
+  ].join('\n');
+  return { subject, html, text };
+}
+
+/** The daily reminder: eight faces, each starting the check-in at that level. */
+export function buildCheckInEmail(input: ReminderFooter & { message: string; faceUrl: (level: number) => string; checkInUrl: string; dailyMinute: number }): { subject: string; html: string; text: string } {
+  const subject = 'How are you feeling today?';
+  // The heading already asks; don't ask twice.
+  const lead = input.message.replace(/^How are you feeling right now\? /, '');
+  const body = `
+      <h1 style="margin:24px 0 6px;font-size:24px;line-height:1.3;color:${INK}">How are you feeling today?</h1>
+      <p style="margin:0;font-size:15px;line-height:1.6;color:${MUTED}">${escape(lead)} Tap the face that fits best.</p>
+      ${faceGrid(input.faceUrl)}
+      <div style="text-align:center;margin:10px 0 0">${button(input.checkInUrl, 'Open my check-in')}</div>
+      <p style="margin:20px 0 0;padding:12px 14px;border-radius:14px;background:#fbf3fb;font-size:13px;line-height:1.6;color:${MUTED}">🔒 Your check-ins stay on your device unless you back them up. This email doesn't know how you feel.</p>`;
+  const html = reminderShell({
+    preheader: `${input.message} Tap a face to check in.`,
+    body,
+    footer: footerLinks(input, `You asked for a daily check-in reminder at ${minuteLabel(input.dailyMinute)}.`),
+  });
+  const text = [
+    'How are you feeling today?',
+    '',
+    input.message,
+    '',
+    `Check in: ${input.checkInUrl}`,
+    '',
+    `Stop these emails: ${input.stopUrl}`,
+    `Change times: ${input.manageUrl}`,
+    `Need help right now? ${CRISIS_LINES[0].label}: ${CRISIS_LINES[0].phone}. Emergency: 112.`,
+  ].join('\n');
+  return { subject, html, text };
+}
+
+/** Encouraging words for the weekly summary, by how many check-ins there were. */
+export function weeklyNote(count: number): string {
+  if (count === 0) return "No check-ins this week, and that's okay. Whenever you're ready, a 10-second check-in is waiting for you.";
+  if (count <= 2) return 'A good start. Each check-in helps you notice what lifts you and what weighs on you.';
+  if (count <= 5) return 'A steady rhythm. Keep going and your insights will start to show patterns.';
+  return 'That is a strong habit. Have a look at your insights to see how your week went.';
+}
+
+/** Sunday evening: how many check-ins this week, and a kind word. No moods. */
+export function buildWeeklyEmail(input: ReminderFooter & { count: number; days: number; weekLabel: string; insightsUrl: string; checkInUrl: string }): { subject: string; html: string; text: string } {
+  const { count, days } = input;
+  const subject = count === 0 ? `Your week with ${BRAND.product}` : `Your week: ${count} check-in${count === 1 ? '' : 's'}`;
+  const dots = Array.from({ length: 7 }, (_, i) =>
+    `<td style="padding:0 3px"><span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:${i < days ? PLUM : LINE}"></span></td>`).join('');
+  const cta = count === 0 ? button(input.checkInUrl, 'Check in now') : button(input.insightsUrl, 'See my insights');
+  const body = `
+      <p style="margin:24px 0 2px;font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:${MUTED}">${escape(input.weekLabel)}</p>
+      <h1 style="margin:0 0 16px;font-size:24px;line-height:1.3;color:${INK}">Your week in check-ins</h1>
+      <div style="padding:22px 16px;border-radius:18px;background:#fbf3fb;text-align:center">
+        <div style="font-size:44px;line-height:1;font-weight:800;color:${PLUM}">${count}</div>
+        <div style="margin:6px 0 12px;font-size:14px;color:${MUTED}">check-in${count === 1 ? '' : 's'} on ${days} of the last 7 days</div>
+        <table role="presentation" cellpadding="0" cellspacing="0" align="center"><tr>${dots}</tr></table>
+      </div>
+      <p style="margin:18px 0 20px;font-size:15px;line-height:1.6;color:${INK}">${escape(weeklyNote(count))}</p>
+      ${cta}
+      <p style="margin:20px 0 0;font-size:13px;line-height:1.6;color:${MUTED}">We only count check-ins. How you felt stays on your device.</p>`;
+  const html = reminderShell({
+    preheader: count === 0 ? 'A gentle hello for the week ahead.' : `${count} check-in${count === 1 ? '' : 's'} on ${days} day${days === 1 ? '' : 's'} this week.`,
+    body,
+    footer: footerLinks(input, 'You asked for a weekly summary on Sunday evenings.'),
+  });
+  const text = [
+    `Your week in check-ins (${input.weekLabel})`,
+    '',
+    `${count} check-in${count === 1 ? '' : 's'} on ${days} of the last 7 days.`,
+    weeklyNote(count),
+    '',
+    `${count === 0 ? 'Check in now' : 'See your insights'}: ${count === 0 ? input.checkInUrl : input.insightsUrl}`,
+    '',
+    `Stop these emails: ${input.stopUrl}`,
+    `Change times: ${input.manageUrl}`,
+    `Need help right now? ${CRISIS_LINES[0].label}: ${CRISIS_LINES[0].phone}. Emergency: 112.`,
+  ].join('\n');
+  return { subject, html, text };
 }

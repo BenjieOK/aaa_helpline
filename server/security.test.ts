@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { NextFunction, Request, Response } from 'express';
-import { contentSecurityPolicy, requireJsonBody, sameOriginWrites } from './security.js';
+import { canonicalHost, consoleHtml, contentSecurityPolicy, isConsolePath, legacyRedirects, noIndexPrivate, parseAdminPath, requireJsonBody, sameOriginWrites, securityHeaders } from './security.js';
 import { cleanWebsite } from './professionals.js';
 import { shortenIp } from './audit.js';
 
@@ -65,4 +65,62 @@ test('profile links must be https; audit IPs are shortened', () => {
   assert.equal(shortenIp('::ffff:10.0.0.9'), '10.0.0.x');
   assert.equal(shortenIp('2001:db8:1:2::5'), '2001:db8:1:x');
   assert.equal(shortenIp('not-an-ip'), undefined);
+});
+
+test('the Care Console can live at a secret path; /admin then shows nothing', () => {
+  const warnings: string[] = [];
+  const warn = (m: string) => { warnings.push(m); };
+  assert.equal(parseAdminPath(undefined, warn), '/admin');
+  assert.equal(parseAdminPath('/console-k3v9t2xq7m', warn), '/console-k3v9t2xq7m');
+  assert.equal(parseAdminPath('console-k3v9t2xq7m/', warn), '/console-k3v9t2xq7m', 'leading slash added, trailing removed');
+  assert.equal(warnings.length, 0);
+  for (const bad of ['/api', '/talk', '/a/b', '/x"><script>', '/ab']) assert.equal(parseAdminPath(bad, warn), '/admin', bad);
+  parseAdminPath('/console1', warn);
+  assert.match(warnings.at(-1)!, /short/);
+
+  assert.ok(isConsolePath('/console-k3v9t2xq7m', '/console-k3v9t2xq7m'));
+  assert.ok(isConsolePath('/console-k3v9t2xq7m/waitlist', '/console-k3v9t2xq7m'));
+  assert.ok(!isConsolePath('/admin', '/console-k3v9t2xq7m'));
+  assert.ok(!isConsolePath('/console-k3v9t2xq7mx', '/console-k3v9t2xq7m'), 'a longer path is not the console');
+
+  const html = consoleHtml('<html><head><title>x</title></head><body></body></html>', '/console-k3v9t2xq7m');
+  assert.match(html, /<meta name="aaa-console" content="\/console-k3v9t2xq7m" \/>/);
+  assert.match(html, /<meta name="robots" content="noindex, nofollow" \/>\s*<\/head>/);
+});
+
+/** Runs a middleware and reports a redirect, headers set, or "next". */
+function middleware(fn: (req: Request, res: Response, next: NextFunction) => void, req: { method?: string; path: string; host?: string; originalUrl?: string }) {
+  const headers: Record<string, string> = {};
+  let redirect: [number, string] | null = null;
+  let passed = false;
+  const request = { method: req.method ?? 'GET', path: req.path, originalUrl: req.originalUrl ?? req.path, get: (name: string) => (name.toLowerCase() === 'host' ? req.host : undefined) } as unknown as Request;
+  const response = { redirect: (status: number, url: string) => { redirect = [status, url]; }, setHeader: (name: string, value: string) => { headers[name] = value; } } as unknown as Response;
+  fn(request, response, (() => { passed = true; }) as NextFunction);
+  return { redirect: redirect as [number, string] | null, headers, passed };
+}
+
+test('pages of the earlier anyadvice.org site redirect to their new homes', () => {
+  assert.deepEqual(middleware(legacyRedirects, { path: '/privacy/' }).redirect, [301, '/safeguarding#privacy']);
+  assert.deepEqual(middleware(legacyRedirects, { path: '/terms' }).redirect, [301, '/safeguarding']);
+  assert.deepEqual(middleware(legacyRedirects, { path: '/careers/' }).redirect, [301, '/contact?subject=Careers']);
+  assert.ok(middleware(legacyRedirects, { path: '/contact/' }).passed, '/contact is a page of its own');
+  assert.ok(middleware(legacyRedirects, { path: '/privacy', method: 'POST' }).passed, 'only page loads are redirected');
+});
+
+test('www goes to the bare domain; other hosts are left alone', () => {
+  const mw = canonicalHost('https://anyadvice.org');
+  assert.deepEqual(middleware(mw, { path: '/talk', originalUrl: '/talk?x=1', host: 'www.anyadvice.org' }).redirect, [301, 'https://anyadvice.org/talk?x=1']);
+  assert.deepEqual(middleware(mw, { method: 'POST', path: '/api/waitlist', host: 'www.anyadvice.org' }).redirect, [308, 'https://anyadvice.org/api/waitlist']);
+  assert.ok(middleware(mw, { path: '/', host: 'anyadvice.org' }).passed);
+  assert.ok(middleware(mw, { path: '/api/health', host: 'aaa-helpline.onrender.com' }).passed, 'health checks on the Render address still work');
+  assert.ok(middleware(canonicalHost(undefined), { path: '/', host: 'www.anyadvice.org' }).passed);
+});
+
+test('private pages are kept out of search results; HSTS covers subdomains only when asked', () => {
+  assert.equal(middleware(noIndexPrivate, { path: '/admin/waitlist' }).headers['X-Robots-Tag'], 'noindex, nofollow');
+  assert.equal(middleware(noIndexPrivate, { path: '/api/health' }).headers['X-Robots-Tag'], 'noindex, nofollow');
+  assert.equal(middleware(noIndexPrivate, { path: '/waitlist' }).headers['X-Robots-Tag'], undefined);
+  const hsts = (sub: boolean) => middleware(securityHeaders({ csp: 'x', production: true, hstsSubdomains: sub }), { path: '/' }).headers['Strict-Transport-Security'];
+  assert.equal(hsts(false), 'max-age=31536000');
+  assert.equal(hsts(true), 'max-age=31536000; includeSubDomains');
 });

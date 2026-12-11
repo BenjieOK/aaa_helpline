@@ -6,9 +6,9 @@ Security review of the AnyAdvice Helpline and Care Console, 10 December 2026. It
 
 | Asset | Why it matters |
 | --- | --- |
-| The Care Console (`/admin`) | It shows emails, phone numbers, usage history, ratings, survey notes and professional applications, and it can change how Ayuda behaves. Whoever gets in sees personal data about people in distress. |
+| The Care Console (secret `ADMIN_PATH`; `/admin` locally) | It shows emails, phone numbers, usage history, ratings, survey notes and professional applications, and it can change how Ayuda behaves. Whoever gets in sees personal data about people in distress. |
 | Professional applications | Names, contact details and registration numbers. The approval decides who may counsel vulnerable people, so a fake approval is a safeguarding risk, not just a data one. |
-| Secrets | The Gemini key (costs money), the Supabase secret key (bypasses Row Level Security), Mailtrap (sends as us), `SESSION_SECRET` (signs cookies and links). |
+| Secrets | The Gemini and NVIDIA (`NIM_API_KEY`) keys (cost money; server only), the Supabase secret key (bypasses Row Level Security), Mailtrap (sends as us), `SESSION_SECRET` (signs cookies and links). |
 | The people using Ayuda | Conversations are never stored, but the service must not be turned against them: no injected scripts, no fake emails from us, no framing of our pages. |
 
 Likely attackers: password guessers and bots against `/admin`; spammers against the public forms; someone who finds a leaked key in git or a chat; a person who applies as a professional with false details; a malicious site trying to act with a signed-in admin's browser (CSRF); and the plain accident of a misconfigured database table.
@@ -30,20 +30,22 @@ Severity is what would happen if exploited, in this service's context.
 | 9 | New Supabase tables could become readable through the public API by default grants. | Medium | **Fixed** in `20261210000000_professionals_and_security.sql`: default privileges for `anon` and `authenticated` are revoked, and the new tables have RLS on with no policies (server only). |
 | 10 | Found while testing: the new JSON-only rule also blocked the console's own sign-out. | Medium | **Fixed** and covered by a test. |
 | 11 | The professional application form could be used to find out whether someone had applied. | Low | **Prevented.** A second application from the same email gets the same reply; one open application per email is enforced by the database. |
+| 12 | A real Web Push (VAPID) private key was committed in `.env.example` (since "setup data storage"), with a personal email in a comment. Anyone with the key and a subscription address could send notifications as us. | Medium | **Removed from the file (11 Dec 2026); still in git history.** Generate a new pair (`npx web-push generate-vapid-keys`) and set it only on the host and in `.env`. Existing push subscriptions then need reminders turned off and on again. |
+| 13 | Email and WhatsApp reminders could be used to send messages to strangers. | Medium | **Prevented.** Double opt-in: a signed Confirm link (3 days) or a 6-digit WhatsApp code (15 min, 5 tries, kept only as an HMAC bound to the number); at most 3 emails or codes to one address a day; IP rate limits. Confirm and Stop pages act only on a button press, so link scanners can't. Stop links are signed. |
 
-Checked and fine: dependencies (`npm audit`: 0 known vulnerabilities, production and development); git history (no real keys or `.env` committed; `.env.example` holds placeholders only, but see below); rate limits on every public endpoint; the Gemini key never reaches the browser (sessions get a single-use token that expires); rating and waitlist links are signed; the Supabase secret key is server-only; private mood notes never leave the device; conversations are not stored.
+Checked and fine: dependencies (`npm audit`: 0 known vulnerabilities, production and development); git history (no `.env` committed; but see finding 12 about `.env.example`); rate limits on every public endpoint; the Gemini key never reaches the browser (sessions get a single-use token that expires); rating and waitlist links are signed; the Supabase secret key is server-only; private mood notes never leave the device; conversations are not stored.
 
 ## Still open, in order
 
-1. **Turn on two-step sign-in** for the console (`ADMIN_TOTP_SECRET`) and use a 16+ character `ADMIN_PASSWORD`. The Security page shows *Action needed* until then.
-2. **Two-step sign-in on every account around the app:** GitHub, Render, Supabase, the Google account that owns the Gemini key, Mailtrap, the domain registrar and the email inboxes that can reset them. Most breaches start here, not in the code.
+1. **Turn on two-step sign-in** for the console (`ADMIN_TOTP_SECRET`) and use a 16+ character `ADMIN_PASSWORD`. The Security page shows *Action needed* until then. Set a secret `ADMIN_PATH`, and put Cloudflare Access in front of it (README → *Protect the Care Console*).
+2. **Two-step sign-in on every account around the app:** GitHub, Render, Supabase, the Google account that owns the Gemini key, Mailtrap, the domain registrar and the email inboxes that can reset them. Most breaches start here, not in the code. Include the WhatsApp number used for reminders (two-step verification in WhatsApp) and the WAHA server.
 3. **Verify professionals properly.** The software only enforces that the checks are ticked. Someone must actually look up the register, see the ID on the interview and take up references. Write that down as a procedure (see [TODO.md](TODO.md)).
 4. **One shared console password.** Everyone uses the same login, so the audit log can't say *which* person approved someone. Before more than two or three people review applications, move to personal accounts (for example Supabase Auth with an allow-list) with roles: reviewer, admin.
 5. **Spending caps.** Set a budget alert and quota on the Gemini key. Voice sessions are rate-limited per connection, but a determined abuser with many IPs can still cost money.
 6. **GitHub:** secret scanning with push protection, Dependabot alerts, and branch protection on `master`. Replace the personal email in `.env.example` with a placeholder if the repository is public.
 7. **Email authentication:** SPF, DKIM and DMARC for the sending domain, so nobody can send convincing mail as AnyAdvice.
 8. **Bots on the public forms.** Rate limits and a hidden honeypot field are in place. If spam appears, add Cloudflare Turnstile to `/waitlist` and `/join-as-a-professional`, or put the site behind Cloudflare.
-9. **State held in memory.** Rate limits, sign-out revocation and the used-code list live in the server's memory: a restart forgets them (a signed-out cookie could work again until its 8 hours run out), and they aren't shared if you run more than one instance. Fine on one Render instance; move them to Supabase or Redis before scaling.
+9. **State held in memory.** Rate limits, sign-out revocation, the used-code lists (two-step and WhatsApp codes) and the per-address reminder limit live in the server's memory: a restart forgets them (a signed-out cookie could work again until its 8 hours run out), and they aren't shared if you run more than one instance. Fine on one Render instance; move them to Supabase or Redis before scaling.
 10. **Free tiers.** Render free has no persistent disk and Supabase free has no point-in-time backups. Export CSVs regularly until you're on paid plans.
 11. **Styles allow `'unsafe-inline'`** in the CSP (React sets some inline styles). Low risk because scripts are locked down.
 12. **Before real clinical use:** an independent penetration test, a data protection impact assessment, and registration with Ghana's Data Protection Commission.
@@ -55,7 +57,7 @@ Checked and fine: dependencies (`npm audit`: 0 known vulnerabilities, production
 1. Run `npm run admin:2fa`. It prints a key and a setup link.
 2. Add it to an authenticator app (Google Authenticator, 1Password, Authy…) by typing the key or opening the link on your phone.
 3. Put the key in Render → the service → **Environment** as `ADMIN_TOTP_SECRET`, then redeploy. Everyone is signed out.
-4. Sign in to `/admin`: you're asked for the 6-digit code. Keep the key in your password manager so a second person can be set up, or you can recover if the phone is lost.
+4. Sign in to the console (your `ADMIN_PATH`): you're asked for the 6-digit code. Keep the key in your password manager so a second person can be set up, or you can recover if the phone is lost.
 
 **Change the console password:** set a new `ADMIN_PASSWORD` on Render and redeploy. All sessions end.
 
@@ -68,4 +70,4 @@ Checked and fine: dependencies (`npm audit`: 0 known vulnerabilities, production
 3. Check the AI settings and the launch date, and reopen any application decision you don't recognise.
 4. If personal data was exported, follow the breach steps in [SAFEGUARDING.md](SAFEGUARDING.md) (the Data Protection Commission and the people affected).
 
-**Many failed sign-ins** (shown on the Security page): the limiter already allows only 5 tries per 15 minutes per connection. If it continues, make sure two-step sign-in is on and consider restricting `/admin` by IP at Cloudflare.
+**Many failed sign-ins** (shown on the Security page): the limiter already allows only 5 tries per 15 minutes per connection. If it continues, make sure two-step sign-in is on and put the console behind Cloudflare Access, or change `ADMIN_PATH` if you think the address leaked.

@@ -109,7 +109,6 @@ export function SessionSummary({ summary, expressions, onClose, onOpenCounsellor
             </div>
             <button type="button" className="browse-button" onClick={onBrowse}><Icon>groups</Icon> Browse all counsellors & therapists</button>
             <AppCta source="summary" />
-            <p className="fine-print">Demo directory: sample profiles, not real professionals.</p>
           </div>
         )}
 

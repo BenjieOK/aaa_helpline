@@ -27,8 +27,8 @@ export const POLICY_SUMMARY: string[] = [
   `${ai} is an AI companion. It is not a counsellor, therapist, psychologist, doctor or emergency service, and it cannot provide treatment or diagnosis.`,
   `In an emergency, call 112 or go to the nearest hospital. ${ai} cannot call, alert or send anyone to help you, and no person watches conversations as they happen.`,
   `The service is for adults (${LEGAL.minimumAge}+). Younger people should only use it with a parent or guardian's permission.`,
-  'We do not record your voice or video, and we do not keep your conversations. Your voice, video and messages are processed by Google to generate replies. To improve the service we keep a simple record of each session (when, how long, the topic or mood level you chose), linked to your email if you give us one.',
-  `Counsellors in the directory are independent professionals, and the current directory contains sample profiles. Check a professional's licence before booking.`,
+  'We do not record your voice or video, and we do not keep your conversations. Your voice and video are processed by Google, and typed messages by NVIDIA or Google, to generate replies. To improve the service we keep a simple record of each session (when, how long, the topic or mood level you chose), linked to your email if you give us one.',
+  `Counsellors in the directory are independent professionals whose registration and identity we check before listing them. You can still check a professional's licence before booking.`,
   `You use ${product} at your own discretion. AI can be wrong, and you remain responsible for your decisions. To the extent the law allows, ${org} is not liable for loss or harm arising from use of the service.`,
 ];
 
@@ -37,7 +37,7 @@ export const POLICY_SECTIONS: PolicySection[] = [
     id: 'about',
     heading: '1. About this policy',
     blocks: [
-      `This policy explains how ${product} (the "service"), run by ${org} ("we", "us"), works to keep people safe, what the service can and cannot do, and the terms on which you may use it. It covers the voice and video sessions and text chat with ${ai}, the mood check-in and its insights and reminders, the optional check-in backup, the counsellor directory, and session emails.`,
+      `This policy explains how ${product} (the "service"), run by ${org} ("we", "us"), works to keep people safe, what the service can and cannot do, and the terms on which you may use it. It covers the voice and video sessions and text chat with ${ai}, the mood check-in and its insights and reminders (in the app, by email and on WhatsApp), the optional check-in backup, the counsellor directory, and session emails.`,
       'By using the service you confirm that you have read and accepted this policy. If you do not accept it, please do not use the service.',
     ],
   },
@@ -64,7 +64,7 @@ export const POLICY_SECTIONS: PolicySection[] = [
     blocks: [
       'If you are in danger, may act on thoughts of suicide or self-harm, may harm someone else, or need urgent medical help, stop using the service and contact emergency help now:',
       { list: [...lines, `Outside Ghana: find a local, free and confidential line at ${FIND_A_HELPLINE.replace(/^https?:\/\//, '')}`] },
-      `The Urgent help button shows these numbers at any time. The service also watches for certain words and shows these contacts automatically, but this check can miss things and must never be relied on. ${ai} will encourage you to reach a real person; it cannot do so for you.`,
+      `The Urgent help button shows these numbers at any time. The service also watches for certain words, and in the text chat an automated safety check reads each message for signs of risk, and shows these contacts automatically, but these checks can miss things and must never be relied on. ${ai} will encourage you to reach a real person; it cannot do so for you.`,
       'If you are worried about someone else who is in immediate danger, call 112.',
     ],
   },
@@ -130,7 +130,7 @@ export const POLICY_SECTIONS: PolicySection[] = [
     id: 'directory',
     heading: '8. Counsellors and the directory',
     blocks: [
-      `The counsellors, therapists and other professionals shown in the service are independent practitioners. They are not employed by ${org}, and ${ai} is not one of them. During this demonstration period, the directory contains sample profiles, ratings and reviews that do not describe real people.`,
+      `The counsellors, therapists and other professionals shown in the service are independent practitioners. They are not employed by ${org}, and ${ai} is not one of them. We list a professional only after checking their registration with the relevant regulator, their identity, an interview and their agreement to our safeguarding policy, and only with their consent. Ratings and reviews come from real clients. While we onboard the first professionals, the directory may be empty.`,
       'A suggestion from the service is not an endorsement or a guarantee of a professional\'s suitability, availability, fees or quality. Before booking, check their qualifications and licence; in Ghana, psychologists and counsellors must be licensed by the Ghana Psychology Council. Any agreement for professional services, including fees, is between you and the professional.',
     ],
   },
@@ -141,18 +141,20 @@ export const POLICY_SECTIONS: PolicySection[] = [
       'We collect as little as we can:',
       {
         list: [
-          `Voice, video and messages: streamed to Google's Gemini service to generate ${ai}'s replies, under Google's terms. We do not record or store them.`,
+          `Voice and video: streamed to Google's Gemini service to generate ${ai}'s replies, under Google's terms. We do not record or store them.`,
+          `Typed messages (Type instead): sent to NVIDIA's hosted AI service (Nemotron) to generate ${ai}'s replies, or to Google's Gemini if NVIDIA is unavailable, under their terms. Each message is also checked by NVIDIA's safety model for signs of risk, so crisis contacts can be shown. We do not record or store them.`,
           'Captions and transcript: kept in your browser tab only, and gone when you close it, unless you choose to email them to yourself at the end of a session.',
           'Session email: your address and, if you choose, the transcript are passed to our email provider to send one email. We do not keep the transcript.',
           'Usage records: for each voice session, text chat and mood check-in we record when it started and how long it lasted, and a few fixed details: the topic you picked, how many turns or messages there were, how many counsellors were suggested, whether the camera was used, whether words linked to risk were detected and crisis contacts shown, and, for check-ins, the mood level, the triggers and place you chose and how many feelings you picked. Never what you said or typed, and never your private notes. Each record carries a random number for your device. If you give us your email (to receive a session email or to back up check-ins), we link your records to it, so our team can see how people use the service over time, how often they return and how long sessions last. We use these records to improve and safeguard the service, never to sell or advertise.',
-          'Mood check-ins: stored on your device and, from your first check-in, backed up to our database (Supabase) so they are not lost: linked to a private account for your device with no name or email, or to your email if you add one to see them on other devices. Private notes are never uploaded and never leave your device. You can turn backup off at any time with the cloud button on the Mood tab; that deletes the backup and keeps the check-ins on your device. If you ask for an AI summary, your check-ins for that period, without notes, are sent to Google to write it and are not stored.',
-          'Ratings and reviews: a score and optional comment for a session or check-in, linked to that session and, if you have given it, your email. Please do not include names or contact details in reviews.',
-          'Reminders: your device\'s notification address and chosen schedule, with no mood data.',
+          'Mood check-ins: stored on your device and, from your first check-in, backed up to our database (Supabase) so they are not lost: linked to a private account for your device with no name or email, or to your email if you add one to see them on other devices. Private notes are never uploaded and never leave your device. You can turn backup off at any time with the cloud button on the Mood tab; that deletes the backup and keeps the check-ins on your device. If you ask for an AI summary, your check-ins for that period, without notes, are sent to Google (or NVIDIA if Google is unavailable) to write it and are not stored.',
+          'Ratings and reviews: a score and optional comment for a session or check-in, linked to that session and, if you have given it, your email. Please do not include names or contact details in reviews; if you do, we send the comment to NVIDIA to find them and replace them with [name], [phone] and so on before it is stored.',
+          'Reminders on your device: your device\'s notification address and chosen schedule, with no mood data.',
+          `Reminders by email or WhatsApp (only if you ask for them): your email address or WhatsApp number, the times you chose, and the random number for your device, which we use to count your check-ins for the weekly summary. Never your moods, feelings or notes. We start only after you confirm (a link in an email, or a code we send on WhatsApp), and every message has a link to stop, which deletes your address or number from the list. Emails go through our email provider. WhatsApp messages are sent from a ${org} WhatsApp number through a WhatsApp Web connection we run ourselves, so WhatsApp (Meta) handles them under its own terms; because this is not WhatsApp's official business service, WhatsApp may block that number without warning and messages may stop. Do not use a phone that others can read.`,
           `App waitlist: if you join the waitlist for the ${org} app, we keep the first and last name, email, country and (optional) phone number you give, whether you are looking for support or are a professional, where in the service you joined from, the random number for your device, and any survey answers you choose to give (topics, how and how often you would like to meet, how you would pay and a rough budget or, for professionals, your usual fee and registration status, an age range, how you heard of us, and any note you write). We use them only to tell you about early access and the launch, and to plan the app and its prices. The link in our email removes you at any time.`,
           'Facial-expression estimates: made on your device and never uploaded.',
         ],
       },
-      `We handle personal data in line with Ghana's Data Protection Act, 2012 (Act 843). You may ask what we hold about you, ask us to correct or delete it, or withdraw your consent at any time. You can delete your check-ins and your backup account from within the app; deleting your account also removes your email from your usage records and the waitlist. To make a request, ${safeguardingContact()}.`,
+      `We handle personal data in line with Ghana's Data Protection Act, 2012 (Act 843). You may ask what we hold about you, ask us to correct or delete it, or withdraw your consent at any time. You can delete your check-ins and your backup account from within the app; deleting your account also removes your email from your usage records, the waitlist and email reminders. To make a request, ${safeguardingContact()}.`,
       'No system is perfectly secure. Do not share details you would not want others to see, especially in emails that other people can read.',
     ],
   },

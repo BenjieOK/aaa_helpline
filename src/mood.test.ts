@@ -2,10 +2,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  analyseMoods, checkInStreak, dailyAverages, describeForAyuda, feelingsFor, levelOf, levelValue, moodTint, moreCautious, needsSupport,
+  analyseMoods, checkInStreak, dailyAverages, describeForAyuda, feelingEmoji, feelingsFor, levelOf, levelValue, moodTint, moreCautious, needsSupport,
   sanitizeEntry, suggestedConcern, type MoodEntry,
 } from '../shared/mood.js';
-import { nextReminderAt, parseSchedule } from '../shared/reminders.js';
+import { checkInDue, nextReminderAt, parseSchedule, snoozeUntil } from '../shared/reminders.js';
 import { loadMoodLog, saveMoodLog } from './moodLog.js';
 
 const entry = (over: Partial<MoodEntry>): MoodEntry => ({
@@ -117,4 +117,34 @@ test('the check-in streak counts days in a row, and survives until today is logg
   assert.equal(checkInStreak([on(7), on(6), on(6, 20), on(5)], now), 3, 'not logged today yet');
   assert.equal(checkInStreak([on(8, 8), on(7), on(5)], now), 2, 'a missed day breaks it');
   assert.equal(checkInStreak([on(4)], now), 0);
+});
+
+test('the in-app reminder shows when a check-in is due, and only then', () => {
+  // Ghana is UTC+0, so tzOffset 0 and local time = UTC.
+  const at = (hhmm: string) => Date.parse(`2026-12-11T${hhmm}:00Z`);
+  const every4h = { everyMinutes: 240, fromMinute: 9 * 60, toMinute: 21 * 60 };
+  const daily = { everyMinutes: 1440, fromMinute: 19 * 60, toMinute: 21 * 60 };
+  const base = { tzOffset: 0 };
+  // Reminders on, every 4 hours.
+  assert.equal(checkInDue({ ...base, schedule: every4h, lastCheckInAt: at('09:30'), now: at('13:00') }), false, 'under 4 hours');
+  assert.equal(checkInDue({ ...base, schedule: every4h, lastCheckInAt: at('09:30'), now: at('13:31') }), true, '4 hours later');
+  assert.equal(checkInDue({ ...base, schedule: every4h, lastCheckInAt: at('09:30'), now: at('22:00') }), false, 'outside the waking window');
+  assert.equal(checkInDue({ ...base, schedule: every4h, lastCheckInAt: null, now: at('10:00') }), true, 'reminders on, never checked in');
+  assert.equal(checkInDue({ ...base, schedule: every4h, lastCheckInAt: at('09:30'), now: at('14:00'), snoozedUntil: at('15:00') }), false, 'snoozed');
+  // Reminders on, once a day at 19:00.
+  assert.equal(checkInDue({ ...base, schedule: daily, lastCheckInAt: at('12:00'), now: at('19:05') }), true, 'not since the window opened');
+  assert.equal(checkInDue({ ...base, schedule: daily, lastCheckInAt: at('19:01'), now: at('19:30') }), false, 'already checked in tonight');
+  // Reminders off: one gentle daily nudge for returning people only.
+  assert.equal(checkInDue({ ...base, schedule: null, lastCheckInAt: null, now: at('12:00') }), false, 'first-time visitors are not nagged');
+  assert.equal(checkInDue({ ...base, schedule: null, lastCheckInAt: Date.parse('2026-12-10T20:00:00Z'), now: at('12:00') }), true, 'not yet today');
+  assert.equal(checkInDue({ ...base, schedule: null, lastCheckInAt: at('10:00'), now: at('12:00') }), false, 'already today');
+  // "Later" brings it back at the next reminder time.
+  assert.equal(snoozeUntil(every4h, 0, at('13:31')), at('17:31'));
+  assert.equal(snoozeUntil(null, 0, at('12:00')), Date.parse('2026-12-12T09:00:00Z'));
+});
+
+test('every feeling on offer has a face for its chip', () => {
+  for (const value of [0, levelValue(3), 1]) {
+    for (const feeling of feelingsFor(value)) assert.ok(feelingEmoji(feeling), feeling);
+  }
 });

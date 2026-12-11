@@ -233,9 +233,9 @@ export async function removeReminder(endpoint: string): Promise<void> {
 async function push(reminder: Reminder, body: string): Promise<boolean> {
   try {
     await webpush.sendNotification(reminder.subscription, JSON.stringify({
-      title: 'Mood check-in',
+      title: 'Time for your check-in',
       body,
-      url: '/mood',
+      url: '/mood?checkin',
     }), { TTL: 60 * 60, urgency: 'normal', topic: 'mood-checkin' });
     return true;
   } catch (error) {
@@ -271,15 +271,20 @@ export async function runDueReminders(now = Date.now()): Promise<number> {
 
 let running = false;
 
-/** Checks for due reminders once a minute while the server runs. */
-export function startReminderLoop(): void {
-  if (timer || !remindersEnabled()) return;
+/**
+ * Checks for due reminders once a minute while the server runs: push (when
+ * VAPID keys are set) and `extra` (email and WhatsApp, see contacts.ts).
+ */
+export function startReminderLoop(extra?: () => Promise<unknown>): void {
+  if (timer) return;
   timer = setInterval(() => {
     if (running) return;
     running = true;
-    void runDueReminders()
-      .catch((error: unknown) => console.error('Reminder run failed:', error instanceof Error ? error.message : error))
-      .finally(() => { running = false; });
+    const report = (what: string) => (error: unknown) => console.error(`${what} run failed:`, error instanceof Error ? error.message : error);
+    void (async () => {
+      if (remindersEnabled()) await runDueReminders().catch(report('Push reminder'));
+      if (extra) await extra().catch(report('Email/WhatsApp reminder'));
+    })().finally(() => { running = false; });
   }, 60_000);
   timer.unref();
 }

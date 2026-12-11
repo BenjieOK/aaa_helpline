@@ -23,6 +23,11 @@ services:
         value: "22"
       - key: NODE_ENV
         value: production
+      # This app is anyadvice.org: email links, the www → anyadvice.org redirect and
+      # cross-site checks use this. Add anyadvice.org and www.anyadvice.org under
+      # Settings → Custom Domains (README → "Host on anyadvice.org").
+      - key: PUBLIC_URL
+        value: https://anyadvice.org
 
       # Created by Render; nobody needs to type these.
       - key: SESSION_SECRET # signs Care Console logins and waitlist links
@@ -31,7 +36,9 @@ services:
         generateValue: true
 
       # Required.
-      - key: ADMIN_PASSWORD # the Care Console (/admin) password; 16+ characters (a passphrase)
+      - key: ADMIN_PASSWORD # the Care Console password; 16+ characters (a passphrase)
+        sync: false
+      - key: ADMIN_PATH # the Care Console's secret address, e.g. /console-k3v9t2xq7m (12+ random characters); /admin then shows nothing. Keep it private.
         sync: false
       - key: SUPABASE_URL # Supabase → Project Settings → API
         sync: false
@@ -41,6 +48,8 @@ services:
         sync: false
       - key: GEMINI_API_KEY # Google AI Studio; test with made-up conversations on the free tier
         sync: false
+      - key: NIM_API_KEY # build.nvidia.com: Nemotron text chat, the AI safety screen on typed messages, removing names from reviews
+        sync: false
 
       # Optional: leave blank to skip.
       - key: ADMIN_TOTP_SECRET # two-step sign-in for /admin (strongly recommended): npm run admin:2fa
@@ -49,7 +58,9 @@ services:
         sync: false
       - key: MAILTRAP_API_TOKEN # without it, no emails are sent
         sync: false
-      - key: MAILTRAP_SENDER_EMAIL # the demo sender only delivers to your own Mailtrap address
+      - key: MAILTRAP_SENDER_EMAIL # e.g. hello@anyadvice.org, after verifying anyadvice.org in Mailtrap → Sending Domains
+        sync: false
+      - key: MAILTRAP_SENDER_NAME # e.g. AnyAdvice
         sync: false
       - key: VAPID_PUBLIC_KEY # check-in reminders: npx web-push generate-vapid-keys
         sync: false
@@ -57,5 +68,7 @@ services:
         sync: false
       - key: VAPID_SUBJECT # mailto: address for the push service
         sync: false
-      - key: PUBLIC_URL # only for a custom domain, e.g. https://helpline.anyadvice.org (otherwise the Render address is used)
+      - key: WAHA_URL # WhatsApp reminders: your WAHA server, e.g. https://waha.anyadvice.org (docs/WHATSAPP.md). Blank = off
+        sync: false
+      - key: WAHA_API_KEY # the WAHA_API_KEY WAHA was started with
         sync: false

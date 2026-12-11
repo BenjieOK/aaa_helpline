@@ -17,7 +17,7 @@ import type { RiskKind } from './safety.js';
 
 export const TOPIC_LABELS: Record<string, string> = {
   stress: 'Stress or worry', low: 'Feeling low', sleep: "Can't sleep", relationships: 'Relationships & family',
-  pressure: 'Work, school or money', grief: 'Grief or loss', vent: 'Just want to vent', counsellor: 'Find a counsellor',
+  pressure: 'Work, school or money', grief: 'Grief or loss', vent: 'Just want to vent', counsellor: 'Find a counsellor / professional help',
 };
 
 const DAY_MS = 86_400_000;

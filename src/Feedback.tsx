@@ -2,12 +2,47 @@
  * The rating card shown at the end of a voice session and after a mood
  * check-in: 1–5 stars, then an optional review. Sent to /api/feedback and
  * shown in the Care Console.
+ *
+ * The full card shows until someone on this device has rated that kind of
+ * experience. After that it is one short line with the last rating that asks
+ * who is rating: the same person (this one felt different) or someone else on
+ * a shared device, whose rating is sent without the device's id or email.
  */
 import { useId, useState, type FormEvent } from 'react';
 import { sendFeedback, type FeedbackKind } from './analytics';
+import { lastRating, rememberRating, type LastRating } from './rated';
 import { Icon } from './ui';
 
 const WORDS = ['', 'Not helpful', 'Could be better', 'Okay', 'Helpful', 'Really helpful'];
+
+type Who = 'me' | 'someone-else';
+
+/** "today", "yesterday", "on 3 Dec". */
+function when(at: string, now = new Date()): string {
+  const day = (d: Date) => Math.floor((d.getTime() - d.getTimezoneOffset() * 60_000) / 86_400_000);
+  const then = new Date(at);
+  const days = day(now) - day(then);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  return `on ${then.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`;
+}
+
+/** The short line shown once this device has rated before. */
+function RatedBefore({ last, thing, onPick }: { last: LastRating; thing: string; onPick: (who: Who) => void }) {
+  return (
+    <div className="feedback-card is-again">
+      <p className="feedback-again-last">
+        <Icon>star</Icon>
+        <span>A {thing} was rated <strong>{last.score}/5</strong> ({WORDS[last.score]}) on this device {when(last.at)}.</span>
+      </p>
+      <p className="feedback-again-ask">Rate this one too? Who's rating?</p>
+      <div className="feedback-again-choices">
+        <button type="button" className="chip-button" onClick={() => onPick('me')}><Icon>person</Icon>Me again</button>
+        <button type="button" className="chip-button" onClick={() => onPick('someone-else')}><Icon>group</Icon>Someone else</button>
+      </div>
+    </div>
+  );
+}
 
 export function FeedbackCard({ kind, id, ticket, title, prompt }: {
   kind: FeedbackKind;
@@ -22,6 +57,9 @@ export function FeedbackCard({ kind, id, ticket, title, prompt }: {
   const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle');
   const [error, setError] = useState('');
   const name = useId();
+  const [last] = useState(() => lastRating(kind));
+  const [who, setWho] = useState<Who | null>(null);
+  const thing = kind === 'mood' ? 'check-in' : 'session';
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -29,7 +67,8 @@ export function FeedbackCard({ kind, id, ticket, title, prompt }: {
     setState('sending');
     setError('');
     try {
-      await sendFeedback({ kind, id, ticket, score, comment });
+      await sendFeedback({ kind, id, ticket, score, comment, someoneElse: who === 'someone-else' });
+      rememberRating(kind, score);
       setState('sent');
     } catch (sendError) {
       setError(sendError instanceof Error ? sendError.message : 'Your feedback could not be sent.');
@@ -46,12 +85,20 @@ export function FeedbackCard({ kind, id, ticket, title, prompt }: {
     );
   }
 
+  if (last && !who) return <RatedBefore last={last} thing={thing} onPick={setWho} />;
+
   const shown = hover || score;
+  const heading = who === 'me' ? `How was this ${thing}?` : who === 'someone-else' ? `Your rating for this ${thing}` : title;
+  const note = who === 'me'
+    ? `Your earlier rating stays as it was. This one is saved separately.`
+    : who === 'someone-else'
+      ? `It's kept separate from anyone else who uses this device.`
+      : prompt;
   return (
     <form className="feedback-card" onSubmit={submit}>
       <div className="feedback-head">
-        <h3>{title}</h3>
-        <p>{prompt}</p>
+        <h3>{heading}</h3>
+        <p>{note}{who && <> <button type="button" className="text-button feedback-change" onClick={() => { setWho(null); setScore(0); }}>Change</button></>}</p>
       </div>
       <fieldset className="feedback-stars" onMouseLeave={() => setHover(0)}>
         <legend className="sr-only">{title}</legend>

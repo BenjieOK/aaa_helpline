@@ -15,14 +15,15 @@
  *
  * Before a session: a short welcome, starter topics (tapping one starts the
  * session with that topic) and three reassurances. During a session: the
- * latest words of the last two turns as captions, and "Full conversation" to
- * scroll back through everything said so far.
+ * live captions sit in a short strip under the sphere (LiveFeed) that keeps
+ * the whole conversation and scrolls on its own, so words never run under
+ * the buttons.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { captionTail, TOPICS, type Caption } from './liveText';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { TOPICS, type Caption } from './liveText';
 import { BRAND, COMPANION_NAME } from '../shared/brand';
 import { ChatPanel } from './ChatPanel';
-import type { Counsellor } from '../shared/counsellors';
+import { COUNSELLORS, type Counsellor } from '../shared/counsellors';
 import { CounsellorPanel, CounsellorProfile, DirectorySheet } from './Counsellors';
 import { EXPRESSIONS, type Expression } from './expression';
 import { Orb, type OrbMode } from './Orb';
@@ -69,27 +70,57 @@ function CameraTile({ camera, live }: { camera: ReturnType<typeof useCamera>; li
   );
 }
 
-/** The full conversation, newest at the bottom; follows new lines unless the person has scrolled up. */
-function Transcript({ captions }: { captions: Caption[] }) {
+/**
+ * Live captions: a short strip under the sphere, about four lines tall, with
+ * no box or buttons. New words appear at the bottom and older lines fade out
+ * at the top. The whole conversation stays inside, so the person can scroll
+ * up to reread; then it stops following and a small "Latest" pill brings
+ * them back.
+ */
+function LiveFeed({ captions, speaking }: { captions: Caption[]; speaking: boolean }) {
   const boxRef = useRef<HTMLDivElement>(null);
-  const pinnedRef = useRef(true);
-  useEffect(() => {
+  const followRef = useRef(true);
+  const [following, setFollowing] = useState(true);
+
+  // Before paint, so new words never flash below the edge first.
+  useLayoutEffect(() => {
     const box = boxRef.current;
-    if (box && pinnedRef.current) box.scrollTop = box.scrollHeight;
+    if (box && followRef.current) box.scrollTop = box.scrollHeight;
   }, [captions]);
+
+  const onScroll = () => {
+    const box = boxRef.current;
+    if (!box) return;
+    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+    followRef.current = atEnd;
+    setFollowing(atEnd);
+  };
+
+  const jumpToLatest = () => {
+    const box = boxRef.current;
+    followRef.current = true;
+    setFollowing(true);
+    // Instant, not smooth: a smooth scroll fires scroll events on the way down that would switch following off again.
+    if (box) box.scrollTop = box.scrollHeight;
+  };
+
+  const last = captions.at(-1);
   return (
-    <div
-      ref={boxRef}
-      className="transcript live-transcript"
-      aria-live="polite"
-      onScroll={(event) => {
-        const box = event.currentTarget;
-        pinnedRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-      }}
-    >
-      {captions.map((line) => (
-        <p key={line.id} className={`is-${line.role}`}><strong>{line.role === 'assistant' ? COMPANION_NAME : 'You'}</strong>{line.text}</p>
-      ))}
+    <div className="live-feed">
+      <div ref={boxRef} className="live-feed-scroll" onScroll={onScroll} tabIndex={0} role="log" aria-live="off" aria-label="Conversation so far. Scroll up to reread.">
+        {captions.length === 0 ? (
+          <p className="feed-hint">{COMPANION_NAME} will say hello, then just speak naturally.</p>
+        ) : captions.map((line) => (
+          <p key={line.id} className={`feed-line is-${line.role} ${line === last ? 'is-latest' : ''}`}>
+            <span className="feed-who">{line.role === 'assistant' ? COMPANION_NAME : 'You'}</span>
+            {line.text}
+            {line === last && line.role === 'assistant' && speaking && <span className="feed-caret" aria-hidden="true" />}
+          </p>
+        ))}
+      </div>
+      {!following && (
+        <button type="button" className="feed-jump" onClick={jumpToLatest} aria-label="Back to the latest words"><Icon>arrow_downward</Icon>Latest</button>
+      )}
     </div>
   );
 }
@@ -114,14 +145,18 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
   const camera = useCamera();
   const call = useLiveCall({ captureFrame: camera.captureFrame });
   const toggleTheme = onToggleTheme;
-  const [sheet, setSheet] = useState<'consent' | 'info' | 'transcript' | null>(null);
+  const [sheet, setSheet] = useState<'consent' | 'info' | null>(null);
   /** A starter topic picked before consent was given, to start with once they agree. */
   const [pendingTopic, setPendingTopic] = useState<string | undefined>();
   const [agreed, setAgreed] = useState(false);
   const [typing, setTyping] = useState(false);
   const [showCaptions, setShowCaptions] = useState(true);
   const [panelOpen, setPanelOpen] = useState(false);
-  const [profile, setProfile] = useState<Counsellor | null>(null);
+  // A profile link from a session email (/talk?counsellor=<id>) opens that profile.
+  const [profile, setProfile] = useState<Counsellor | null>(() => {
+    const id = new URLSearchParams(window.location.search).get('counsellor');
+    return (id && COUNSELLORS.find((c) => c.id === id)) || null;
+  });
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const [expressionSummary, setExpressionSummary] = useState<Record<Expression, number> | null>(null);
   const cameraUsedRef = useRef(false);
@@ -175,12 +210,19 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
     setPendingTopic(undefined);
   };
 
-  const lastTwo = call.captions.slice(-2);
   const idle = call.status === 'idle';
   const message = call.error || call.notice || camera.error;
+  const feedOn = live && showCaptions;
+  const pageClass = [
+    'voice-page',
+    idle && 'is-idle',
+    feedOn && 'has-feed',
+    camera.on && 'has-camera',
+    panelOpen && call.counsellors.length > 0 && 'has-panel',
+  ].filter(Boolean).join(' ');
 
   return (
-    <div className={`voice-page ${idle ? 'is-idle' : ''}`} hidden={hidden}>
+    <div className={pageClass} hidden={hidden}>
       <div className="voice-backdrop" aria-hidden="true" />
 
       <header className="voice-top">
@@ -233,6 +275,10 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
           )}
         </div>
 
+        {feedOn && (
+          <LiveFeed captions={call.captions} speaking={call.speaking} />
+        )}
+
         <div className="captions" aria-live="off">
           {!live && call.status === 'idle' && checkIn && (
             <p className="caption-checkin">
@@ -255,18 +301,8 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
               <WaitlistLine source="talk" />
             </div>
           )}
-          {live && showCaptions && lastTwo.length === 0 && (
-            <p className="caption-hint">Connected. {COMPANION_NAME} will say hello, then just speak naturally.</p>
-          )}
-          {live && showCaptions && lastTwo.map((caption) => (
-            <p key={caption.id} className={`caption caption-${caption.role}`}>
-              <span>{caption.role === 'assistant' ? COMPANION_NAME : 'You'}</span>{captionTail(caption.text, caption.role === 'assistant' ? 170 : 120)}
-            </p>
-          ))}
-          {live && showCaptions && call.captions.length > 0 && (
-            <button type="button" className="caption-more" onClick={() => setSheet('transcript')}>
-              <Icon>notes</Icon> Full conversation
-            </button>
+          {live && !showCaptions && (
+            <p className="caption-hint">Captions are off. Press the captions button to see the conversation.</p>
           )}
           {message && (
             <p className={`caption-message ${call.error || camera.error ? 'is-error' : ''}`} role="alert">
@@ -341,7 +377,7 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
         </button>
       </footer>
 
-      <p className="voice-footnote">{COMPANION_NAME} is an AI companion from {BRAND.org}, not a therapist or emergency service. <PolicyLink /></p>
+      <p className="voice-footnote">{COMPANION_NAME} is an AI companion from {BRAND.org}, not a therapist or emergency service. <PolicyLink /> · <a className="footnote-link" href="/contact">Contact</a></p>
 
       {sheet === 'consent' && (
         <Sheet title="Before we start" icon="favorite" onClose={() => { setSheet(null); setPendingTopic(undefined); }}>
@@ -375,13 +411,6 @@ export function VoicePage({ hidden, tabs, dark, onToggleTheme, checkIn, onClearC
           <h3 className="sheet-subhead">If you need a person now</h3>
           <CrisisContacts />
           <p className="fine-print"><PolicyLink>Read our safeguarding policy & terms of use</PolicyLink></p>
-        </Sheet>
-      )}
-
-      {sheet === 'transcript' && (
-        <Sheet title="Conversation so far" icon="notes" onClose={() => setSheet(null)}>
-          <Transcript captions={call.captions} />
-          <p className="fine-print">Only in this browser tab. It isn't saved unless you choose to email it at the end.</p>
         </Sheet>
       )}
 

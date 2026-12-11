@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendCaption, captionTail, greetingNote, TOPICS, type Caption } from './liveText.js';
+import { appendCaption, greetingNote, TOPICS, type Caption } from './liveText.js';
 
 const ids = () => {
   let next = 1;
@@ -61,17 +61,6 @@ test('the transcript keeps only the most recent captions', () => {
   assert.equal(captions.at(-1)?.text, 'line 9');
 });
 
-test('captionTail shows the latest words of a long caption', () => {
-  assert.equal(captionTail('Short and sweet.'), 'Short and sweet.');
-  const long = Array.from({ length: 60 }, (_, i) => `word${i}`).join(' ');
-  const tail = captionTail(long, 50);
-  assert.ok(tail.startsWith('…'));
-  assert.ok(tail.endsWith('word59'), 'ends with the newest word');
-  assert.ok(tail.length <= 51);
-  assert.match(tail, /^…word\d+ /, 'starts at a whole word');
-  assert.equal(captionTail('  lots   of\n space  '), 'lots of space');
-});
-
 test('greetingNote asks Ayuda to greet, and mentions a check-in or topic', () => {
   const plain = greetingNote();
   assert.match(plain, /^\(The caller has just connected\./);
@@ -85,7 +74,10 @@ test('greetingNote asks Ayuda to greet, and mentions a check-in or topic', () =>
   assert.match(topic, /"Can't sleep"/);
   assert.match(topic, /without assuming any details/);
 
-  assert.match(greetingNote({ topic: 'counsellor' }), /find_counsellors/);
+  assert.match(greetingNote({ topic: 'counsellor', directoryOpen: true }), /find_counsellors/);
+  const closed = greetingNote({ topic: 'counsellor', directoryOpen: false });
+  assert.doesNotMatch(closed, /find_counsellors/);
+  assert.match(closed, /do not name or promise any/);
   assert.equal(greetingNote({ topic: 'not-a-topic' }), plain, 'unknown topics are ignored');
 });
 

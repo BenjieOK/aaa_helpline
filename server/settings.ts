@@ -14,6 +14,7 @@ import { GoogleGenAI } from '@google/genai';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { db } from './db.js';
+import { NIM_DEFAULTS } from './nim.js';
 
 export type TextProvider = 'gemini' | 'nim';
 export type AiSettings = {
@@ -50,7 +51,7 @@ export function defaultSettings(): AiSettings {
     voiceName: process.env.GEMINI_VOICE || 'Aoede',
     textProvider: process.env.NIM_API_KEY ? 'nim' : 'gemini',
     textModel: process.env.GEMINI_TEXT_MODEL || 'gemini-flash-latest',
-    nimModel: process.env.NIM_MODEL || 'meta/llama-3.3-70b-instruct',
+    nimModel: process.env.NIM_MODEL || NIM_DEFAULTS.chat,
     insightsModel: process.env.GEMINI_INSIGHTS_MODEL || process.env.GEMINI_TEXT_MODEL || 'gemini-flash-latest',
   };
 }

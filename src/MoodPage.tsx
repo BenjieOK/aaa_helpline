@@ -22,11 +22,11 @@ import { BRAND, COMPANION_NAME } from '../shared/brand';
 import type { Counsellor } from '../shared/counsellors';
 import {
   analyseMoods, checkInStreak, dailyAverages, DEFAULT_MOOD_VALUE, describeForAyuda, FACE_SUGGESTIONS, FEELINGS_SHOWN, feelingsFor,
-  inPeriod, isSad, levelIndex, levelOf, MOOD_LEVELS, moodTint, moreCautious, needsSupport, PLACES, placeIcon,
+  feelingEmoji, inPeriod, isSad, levelIndex, levelOf, levelValue, MOOD_LEVELS, moodTint, moreCautious, needsSupport, PLACES, placeIcon,
   suggestedConcern, TIMES_OF_DAY, TRIGGERS, triggerIcon,
   type FaceRead, type MoodAnalysis, type MoodEntry, type MoodKind, type Pattern, type RecommendationKind,
 } from '../shared/mood';
-import { minuteLabel, REMINDER_INTERVALS } from '../shared/reminders';
+import { minuteLabel, REMINDER_INTERVALS, type ContactChannel } from '../shared/reminders';
 import { useCloud, type Cloud } from './cloud';
 import { CounsellorProfile, DirectorySheet } from './Counsellors';
 import { PolicyLink } from './Policy';
@@ -38,8 +38,9 @@ import { EXPRESSIONS } from './expression';
 import { loadMoodLog, saveMoodLog } from './moodLog';
 import { Orb } from './Orb';
 import {
-  disableReminders, enableReminders, loadReminderSettings, needsHomeScreen, notificationsSupported,
-  testReminder, useLocalReminders, type ReminderSettings,
+  CONTACTS_EVENT, disableReminders, enableReminders, loadContactStates, loadReminderSettings, needsHomeScreen, notificationsSupported,
+  reminderChannels, requestEmailReminders, requestWhatsAppCode, saveContactState, stopContactReminders, testReminder,
+  useCheckInNudge, useLocalReminders, verifyWhatsAppCode, type ContactStates, type ReminderChannels, type ReminderSettings,
 } from './reminders';
 import { CrisisContacts, Icon, LogoBadge, Sheet } from './ui';
 import { useCamera } from './useCamera';
@@ -91,11 +92,13 @@ function FlowNav({ title, onBack, onClose }: { title?: string; onBack?: () => vo
 }
 
 /** Selectable chips (multi-select unless the caller toggles one value). */
-function Chips({ options, selected, onToggle, icons, label }: {
+function Chips({ options, selected, onToggle, icons, emoji, label }: {
   options: string[];
   selected: string[];
   onToggle: (option: string) => void;
   icons?: (option: string) => string;
+  /** A face drawn before each option (feelings). */
+  emoji?: (option: string) => string | undefined;
   label: string;
 }) {
   return (
@@ -105,6 +108,7 @@ function Chips({ options, selected, onToggle, icons, label }: {
         return (
           <button key={option} type="button" className={on ? 'is-on' : ''} aria-pressed={on} onClick={() => onToggle(option)}>
             {icons && <Icon>{icons(option)}</Icon>}
+            {emoji?.(option) && <span className="chip-emoji" aria-hidden="true">{emoji(option)}</span>}
             {option}
           </button>
         );
@@ -154,6 +158,24 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
   const mainRef = useRef<HTMLElement>(null);
 
   useLocalReminders(reminders);
+  const nudge = useCheckInNudge(log[0] ? Date.parse(log[0].at) : null);
+
+  // Links from reminders: ?checkin=0-7 (a face in the email), ?checkin (WhatsApp,
+  // notifications), ?view=insights (weekly summary), ?sheet=reminders ("Change times").
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const level = params.get('checkin');
+    if (level !== null) {
+      const index = Number(level);
+      if (level !== '' && Number.isInteger(index) && index >= 0 && index < MOOD_LEVELS.length) setValue(levelValue(index));
+      setStep('scale');
+    } else if (params.get('view') === 'insights') setStep('insights');
+    else if (params.get('sheet') === 'reminders') setSheet('reminders');
+    else return;
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
+  }, []);
+  // Let the reminder on the Talk tab know about a new check-in or new reminder settings.
+  useEffect(() => { window.dispatchEvent(new Event('aaa-checkin-nudge')); }, [log, reminders]);
 
   // Optional backup across devices. Syncs on sign-in and when the app comes back into view.
   const cloud = useCloud();
@@ -344,6 +366,13 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
 
         {step === 'start' && (
           <section className="mood-card">
+            {nudge.due && (
+              <div className="checkin-nudge is-inline" role="status">
+                <span className="checkin-nudge-icon"><Icon>notifications_active</Icon></span>
+                <span className="checkin-nudge-copy"><strong>Time for your check&#8209;in</strong><small>Tap a face below.</small></span>
+                <button type="button" className="checkin-nudge-later" onClick={nudge.later}>Later</button>
+              </div>
+            )}
             <div className="mood-hello">
               <span>{greeting(now)}</span>
               {streak > 1 && <span className="mood-streak"><Icon>local_fire_department</Icon>{streak}-day streak</span>}
@@ -367,8 +396,8 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
             </div>
             <FloatingFaces onPick={startAt} label={(i) => `${MOOD_LEVELS[i].label}. Start a check-in here`} />
             <p className="face-hint">Tap the face that feels closest. You can fine-tune it next.</p>
-            <button type="button" className="sheet-secondary mood-slider-start" onClick={() => setStep('scale')}>
-              <Icon>tune</Icon> Not sure? Use the slider
+            <button type="button" className="mood-slider-start" onClick={() => setStep('scale')}>
+              <Icon>linear_scale</Icon><span>Not sure? Use the slider</span>
             </button>
 
             {!reminders.enabled && (
@@ -402,7 +431,25 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
                 aria-label="How you feel, from depressed to excited"
                 aria-valuetext={level.label}
               />
-              <div className="mood-slider-ends"><span><MoodFace value={0} size={22} />Depressed</span><span>Excited<MoodFace value={1} size={22} /></span></div>
+              <div className="mood-scale-faces" role="group" aria-label="Or tap a face">
+                {MOOD_LEVELS.map((step, i) => {
+                  const on = levelIndex(value) === i;
+                  return (
+                    <button
+                      key={step.label}
+                      type="button"
+                      className={on ? 'is-on' : ''}
+                      style={{ left: `${(levelValue(i) * 100).toFixed(3)}%` }}
+                      onClick={() => changeValue(levelValue(i))}
+                      aria-label={step.label}
+                      aria-pressed={on}
+                    >
+                      <MoodFace value={levelValue(i)} size={30} />
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mood-slider-ends" aria-hidden="true"><span>Depressed</span><span>Excited</span></div>
             </div>
             <FaceReader camera={camera} face={face} onUse={useFace} />
             <button type="button" className="call-button mood-next" onClick={() => setStep('feelings')}>Next</button>
@@ -418,7 +465,7 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
             </div>
             <h2 className="mood-question">What best describes this feeling?</h2>
             <p className="mood-hint">Choose as many as fit.</p>
-            <Chips label="Feelings" options={visibleFeelings} selected={feelings} onToggle={toggle(feelings, setFeelings)} />
+            <Chips label="Feelings" options={visibleFeelings} selected={feelings} onToggle={toggle(feelings, setFeelings)} emoji={feelingEmoji} />
             {feelingOptions.length > FEELINGS_SHOWN && (
               <button type="button" className="mood-more" onClick={() => setShowAllFeelings((open) => !open)}>
                 {showAllFeelings ? 'Show less' : 'Show more'} <Icon>{showAllFeelings ? 'expand_less' : 'chevron_right'}</Icon>
@@ -530,7 +577,7 @@ export function MoodPage({ tabs, dark, onToggleTheme, onTalk }: {
 
       <p className="voice-footnote">
         <span className="hide-phone">{cloud.user ? 'Check-ins are saved on this device and backed up privately (private notes stay here).' : cloud.off || !cloud.available || cloud.autoFailed ? 'Check-ins and notes stay on this device; we keep only a simple usage record.' : 'Check-ins are backed up privately after your first one; private notes stay on this device.'} </span>
-        {COMPANION_NAME} is an AI companion, not a therapist or emergency service. <PolicyLink />
+        {COMPANION_NAME} is an AI companion, not a therapist or emergency service. <PolicyLink /> · <a className="footnote-link" href="/contact">Contact</a>
       </p>
 
       {sheet === 'crisis' && (
@@ -977,8 +1024,34 @@ function ReminderSheet({ settings, onChange, onClose }: {
     setMessage(`Reminders are on. Next one: ${dayLabel(new Date(nextAt))}, ${timeLabel(new Date(nextAt))}.${next.mode === 'local' ? ' They only arrive while this app is open, because this browser or server does not support push.' : ' They arrive even when the app is closed.'}`);
   });
 
+  const [tab, setTab] = useState<'device' | ContactChannel>('device');
+  const [channels, setChannels] = useState<ReminderChannels | null>(null);
+  const [contacts, setContacts] = useState<ContactStates>(loadContactStates);
+  useEffect(() => { void reminderChannels().then(setChannels); }, []);
+  useEffect(() => {
+    const refresh = () => setContacts(loadContactStates());
+    window.addEventListener(CONTACTS_EVENT, refresh);
+    window.addEventListener('storage', refresh);
+    return () => { window.removeEventListener(CONTACTS_EVENT, refresh); window.removeEventListener('storage', refresh); };
+  }, []);
+  const tabs: { id: 'device' | ContactChannel; label: string; icon: string; on: boolean }[] = [
+    { id: 'device', label: 'This device', icon: 'notifications', on: settings.enabled },
+    ...(channels?.email || contacts.email ? [{ id: 'email' as const, label: 'Email', icon: 'mail', on: contacts.email?.status === 'on' }] : []),
+    ...(channels?.whatsapp || contacts.whatsapp ? [{ id: 'whatsapp' as const, label: 'WhatsApp', icon: 'chat', on: contacts.whatsapp?.status === 'on' }] : []),
+  ];
+
   return (
     <Sheet title="Check-in reminders" icon="notifications" onClose={onClose}>
+      {tabs.length > 1 && (
+        <div className="insight-periods reminder-tabs" role="tablist" aria-label="Where to get reminders">
+          {tabs.map((item) => (
+            <button key={item.id} type="button" role="tab" aria-selected={tab === item.id} className={tab === item.id ? 'is-on' : ''} onClick={() => setTab(item.id)}>
+              {item.label}{item.on && <span className="reminder-tab-dot" aria-label="(on)" />}
+            </button>
+          ))}
+        </div>
+      )}
+      {tab !== 'device' ? <ContactReminderPanel channel={tab} state={contacts[tab]} /> : (<>
       <p className="sheet-copy">Get a gentle notification on this device to log how you feel. Regular check-ins make your insights more useful.</p>
       {homeScreen && (
         <p className="reminder-note"><Icon>ios_share</Icon><span>On iPhone or iPad, first tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>. Open {BRAND.org} from your Home Screen and turn reminders on there.</span></p>
@@ -1024,7 +1097,156 @@ function ReminderSheet({ settings, onChange, onClose }: {
         </button>
       </div>
       <p className="mood-small"><Icon>lock</Icon> Only this device's notification address and your schedule are stored for reminders. No mood data.</p>
+      </>)}
     </Sheet>
+  );
+}
+
+const CHANNEL_COPY: Record<ContactChannel, { intro: string; label: string; placeholder: string; type: string; autoComplete: string; privacy: string }> = {
+  email: {
+    intro: 'A daily email with eight faces: tap the one that fits and your check-in opens. Plus, if you like, a short Sunday summary of how many check-ins you did.',
+    label: 'Your email',
+    placeholder: 'you@example.com',
+    type: 'email',
+    autoComplete: 'email',
+    privacy: 'We store your email, your times and this device’s id (to count check-ins for the summary). Never your moods. Every email has a Stop link.',
+  },
+  whatsapp: {
+    intro: 'A short WhatsApp message with a link to check in, and, if you like, a Sunday summary. We’ll send a code first to check the number is yours.',
+    label: 'Your WhatsApp number',
+    placeholder: '024 123 4567',
+    type: 'tel',
+    autoComplete: 'tel',
+    privacy: 'We store your number, your times and this device’s id. Never your moods. Every message has a Stop link. Don’t use a phone others can read.',
+  },
+};
+
+/** Email or WhatsApp reminders: choose what and when, then confirm the address. */
+function ContactReminderPanel({ channel, state }: { channel: ContactChannel; state: ContactStates[ContactChannel] }) {
+  const copy = CHANNEL_COPY[channel];
+  const pad = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+  const [address, setAddress] = useState(state?.status === 'pending' ? state.address : '');
+  const [daily, setDaily] = useState(state?.prefs.daily ?? true);
+  const [time, setTime] = useState(pad(state?.prefs.dailyMinute ?? 19 * 60));
+  const [weekly, setWeekly] = useState(state?.prefs.weekly ?? true);
+  const [codeToken, setCodeToken] = useState<{ token: string; address: string } | null>(null);
+  const [code, setCode] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try { await action(); } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : 'Something went wrong. Please try again.');
+    } finally { setBusy(false); }
+  };
+  const prefs = () => {
+    const [h, m] = time.split(':').map(Number);
+    return { daily, dailyMinute: h * 60 + m, weekly };
+  };
+  const what = (p: { daily: boolean; dailyMinute: number; weekly: boolean }) =>
+    [p.daily ? `every day at ${minuteLabel(p.dailyMinute)}` : '', p.weekly ? 'a Sunday summary' : ''].filter(Boolean).join(' and ');
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!daily && !weekly) { setError('Choose a daily reminder, a weekly summary, or both.'); return; }
+    void run(async () => {
+      if (channel === 'email') {
+        await requestEmailReminders(address, prefs());
+        setEditing(false);
+      } else {
+        setCodeToken(await requestWhatsAppCode(address, prefs()));
+        setCode('');
+      }
+    });
+  };
+  const verify = (event: FormEvent) => {
+    event.preventDefault();
+    if (!codeToken) return;
+    void run(async () => {
+      await verifyWhatsAppCode(codeToken.token, code);
+      setCodeToken(null);
+      setEditing(false);
+    });
+  };
+  const stop = () => run(async () => {
+    if (state?.stopToken) await stopContactReminders(state.stopToken);
+    else saveContactState(channel, null);
+    setMessage(channel === 'email' ? 'Email reminders are off.' : 'WhatsApp reminders are off.');
+  });
+
+  if (state?.status === 'on' && !editing) {
+    return (
+      <>
+        <p className="reminder-note is-on"><Icon>{channel === 'email' ? 'mark_email_read' : 'mark_chat_read'}</Icon>
+          <span>{channel === 'email' ? 'Emails' : 'WhatsApp messages'} go to <strong>{state.address}</strong>: {what(state.prefs)}.</span></p>
+        {message && <p className="reminder-ok" role="status"><Icon>check_circle</Icon>{message}</p>}
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <div className="sheet-actions">
+          <button type="button" className="sheet-secondary" disabled={busy} onClick={() => void stop()}>Stop</button>
+          <button type="button" className="call-button" disabled={busy} onClick={() => { setEditing(true); setMessage(''); }}><Icon>edit</Icon> Change</button>
+        </div>
+      </>
+    );
+  }
+
+  if (codeToken) {
+    return (
+      <form onSubmit={verify}>
+        <p className="reminder-note"><Icon>sms</Icon><span>We sent a 6-digit code on WhatsApp to <strong>{codeToken.address}</strong>. Enter it here. It works for 15 minutes.</span></p>
+        <div className="reminder-form is-single">
+          <label>
+            Code
+            <input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,7}" maxLength={7} value={code} onChange={(event) => setCode(event.target.value)} required autoFocus />
+          </label>
+        </div>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <div className="sheet-actions">
+          <button type="button" className="sheet-secondary" disabled={busy} onClick={() => { setCodeToken(null); setError(''); }}>Back</button>
+          <button type="submit" className="call-button" disabled={busy || code.replace(/\s/g, '').length !== 6}><Icon>verified</Icon> Turn on</button>
+        </div>
+      </form>
+    );
+  }
+
+  return (
+    <form onSubmit={submit}>
+      <p className="sheet-copy">{copy.intro}</p>
+      {state?.status === 'pending' && !editing && !error && (
+        <p className="reminder-note"><Icon>mark_email_unread</Icon><span>We sent a confirmation email to <strong>{state.address}</strong>. Tap <strong>Confirm reminders</strong> in it to start. Not there? Check spam, or send it again.</span></p>
+      )}
+      <div className="reminder-form is-contact">
+        <label className="reminder-address">
+          {copy.label}
+          <input type={copy.type} inputMode={channel === 'whatsapp' ? 'tel' : 'email'} autoComplete={copy.autoComplete} placeholder={copy.placeholder}
+            value={address} onChange={(event) => setAddress(event.target.value)} required maxLength={channel === 'email' ? 254 : 30} />
+        </label>
+      </div>
+      <div className="reminder-choices">
+        <label className="reminder-choice">
+          <input type="checkbox" checked={daily} onChange={(event) => setDaily(event.target.checked)} />
+          <span><strong>Daily check-in reminder</strong><small>A gentle nudge at the time you choose</small></span>
+          <input type="time" aria-label="Daily reminder time" value={time} disabled={!daily} onChange={(event) => setTime(event.target.value)} required={daily} />
+        </label>
+        <label className="reminder-choice">
+          <input type="checkbox" checked={weekly} onChange={(event) => setWeekly(event.target.checked)} />
+          <span><strong>Weekly summary</strong><small>Sunday evening: how many check-ins you did, and a kind word</small></span>
+        </label>
+      </div>
+      {message && <p className="reminder-ok" role="status"><Icon>check_circle</Icon>{message}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="sheet-actions">
+        {editing && <button type="button" className="sheet-secondary" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>}
+        <button type="submit" className="call-button" disabled={busy}>
+          <Icon>{channel === 'email' ? 'send' : 'sms'}</Icon> {busy ? 'Sending…' : channel === 'email' ? (state?.status === 'pending' && !editing ? 'Send again' : 'Send confirmation') : 'Send me a code'}
+        </button>
+      </div>
+      <p className="mood-small reminder-privacy"><Icon>lock</Icon> {copy.privacy}</p>
+    </form>
   );
 }
 

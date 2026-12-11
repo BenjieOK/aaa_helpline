@@ -9,7 +9,7 @@
  *   POST /api/activity        records session metadata for analytics (never content or notes; see activity.ts)
  *   GET  /api/waitlist · POST /api/waitlist · POST /api/waitlist/details · POST /api/waitlist/leave
  *                             the AnyAdvice app waitlist (see waitlist.ts)
- *   POST /api/chat            "Type instead" text chat (NVIDIA NIM if configured, otherwise Gemini)
+ *   POST /api/chat            "Type instead" text chat (NVIDIA Nemotron or Gemini, with the NVIDIA safety screen)
  *   POST /api/mood/insights   AI summary of the person's mood check-ins for a period (not stored)
  *   GET  /api/reminders/config · POST /api/reminders · POST /api/reminders/remove · POST /api/reminders/test
  *                             check-in reminders by Web Push (see reminders.ts)
@@ -25,11 +25,11 @@
  * Secrets (GEMINI_API_KEY, SMTP_*, ADMIN_PASSWORD, SESSION_SECRET) are read from
  * the environment and never sent to the browser. Conversations are not stored.
  */
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { GoogleGenAI } from '@google/genai';
-import { generateText } from 'ai';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
+import { randomInt } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
   adminCookieHeader,
@@ -42,13 +42,14 @@ import {
   verifyPassword,
 } from './admin-session.js';
 import { audit, readAudit } from './audit.js';
-import { contentSecurityPolicy, inlineScriptHashes, requireJsonBody, sameOriginWrites, securityHeaders } from './security.js';
+import { canonicalHost, consoleHtml, contentSecurityPolicy, inlineScriptHashes, isConsolePath, legacyRedirects, noIndexPrivate, parseAdminPath, requireJsonBody, sameOriginWrites, securityHeaders } from './security.js';
 import { isTotpEnabled, verifyTotp } from './totp.js';
 import {
   applicationStats, applyReview, deleteApplication, findApplication, parseApplication, parseReview, readApplications, saveApplication, submitApplication,
 } from './professionals.js';
 import { HOURS, LANGUAGES, PROFESSIONS, QUALIFICATIONS, REGULATORS, SESSION_FORMATS, SPECIALISMS, VERIFICATION_CHECKS, APPLICATION_STATUSES, labelFor } from '../shared/professionals.js';
 import { counsellorsById } from '../shared/counsellors.js';
+import { normalisePhone, parseContactPrefs, type ContactChannel, type ContactPrefs } from '../shared/reminders.js';
 import { createLiveToken } from './live.js';
 import { getSettings, listModels, parseSettings, resetSettings, saveSettings, VOICES, defaultSettings } from './settings.js';
 import { forgetEmail, parseActivity, readActivity, saveActivity } from './activity.js';
@@ -63,33 +64,52 @@ import {
 } from '../shared/waitlist.js';
 import { parseRating, ratingSummary, readRatings, saveRating, type RatingKind } from './ratings.js';
 import { checkDatabase, claimSessionEmail, deleteAccount, releaseSessionEmail, publicSupabaseConfig, storageProvider } from './db.js';
-import { newSessionTicket, ratingToken, readRatingToken, readSessionTicket, readWaitlistToken, waitlistToken } from './tickets.js';
+import { codeMac, newSessionTicket, ratingToken, readRatingToken, readSessionTicket, readSignedToken, readWaitlistToken, sameMac, signedToken, waitlistToken } from './tickets.js';
+import { contactCounts, contactId, removeContact, runDueContactReminders, saveContact } from './contacts.js';
+import { contactDeliverer, describeContact, sendConfirmEmail, stopToken, whatsappCodeText, whatsappWelcomeText } from './notify.js';
+import { sendWhatsApp, whatsappEnabled, whatsappStatus } from './whatsapp.js';
 import { detectRisk, parseChatMessages, RISK_RESPONSES } from './safety.js';
-import { textInstructions } from './companion.js';
+import { screenedNote, textInstructions } from './companion.js';
+import { nimChatWithFallback, nimEnabled, NIM_CHAT_MODELS, NIM_DEFAULTS, nimSafeguards, redactPersonal, screenedRisk, screenMessage } from './nim.js';
 import { generateInsight, parseInsightRequest } from './insights.js';
 import {
   initReminders, parseSubscription, reminderCount, remindersEnabled, remindersPublicKey,
   removeReminder, runDueReminders, saveReminder, sendTestReminder, startReminderLoop,
 } from './reminders.js';
 
-/** Instructions for the "Type instead" text chat; shares Ayuda's practice guide with the voice prompt (companion.ts). */
-const TEXT_SYSTEM_PROMPT = textInstructions();
+/**
+ * Instructions for the "Type instead" text chat; shares Ayuda's practice guide
+ * with the voice prompt (companion.ts). Built per reply so the date, time and
+ * launch date are current.
+ */
+/** The promise's value if it settles within `ms`, otherwise undefined (the promise keeps running). */
+const within = <T>(promise: Promise<T>, ms: number): Promise<T | undefined> =>
+  Promise.race([promise, new Promise<undefined>((done) => { setTimeout(done, ms); })]);
+
+const textSystemPrompt = async () => textInstructions({ now: new Date(), launchAt: await getLaunch() });
 
 const app = express();
 const PORT = Number(process.env.PORT || 8787);
 const SESSION_SECRET = process.env.SESSION_SECRET || '';
 const isProduction = process.env.NODE_ENV === 'production';
+/** The Care Console's address (ADMIN_PATH, e.g. /console-k3v9t2xq7m; default /admin). See security.ts. */
+const ADMIN_PATH = parseAdminPath(process.env.ADMIN_PATH);
 
 if (isProduction) app.set('trust proxy', 1);
 app.disable('x-powered-by');
 
 /* Security headers on every response (CSP, HSTS, no framing...) and no cross-site writes. See security.ts. */
 const clientDirectory = resolve(process.cwd(), 'dist/client');
+app.use(canonicalHost(process.env.PUBLIC_URL));
 app.use(securityHeaders({
   csp: contentSecurityPolicy({ scriptHashes: inlineScriptHashes(resolve(clientDirectory, 'index.html')), supabaseUrl: process.env.SUPABASE_URL, production: isProduction }),
   production: isProduction,
+  hstsSubdomains: process.env.HSTS_INCLUDE_SUBDOMAINS === '1',
 }));
-app.use(sameOriginWrites({ exempt: ['/api/reminders/run'], allowedOrigins: process.env.PUBLIC_URL ? [process.env.PUBLIC_URL.replace(/\/$/, '')] : [] }));
+app.use(noIndexPrivate);
+/* Old anyadvice.org pages (/privacy/, /terms/, /careers/) → their new homes. */
+app.use(legacyRedirects);
+app.use(sameOriginWrites({ exempt: ['/api/reminders/run', '/api/reminders/contact/unsubscribe'], allowedOrigins: process.env.PUBLIC_URL ? [process.env.PUBLIC_URL.replace(/\/$/, '')] : [] }));
 // Small request bodies everywhere, except the session email, which can carry a
 // long transcript (parseTranscript allows up to 100,000 characters).
 const SESSION_EMAIL_PATH = '/api/session/email';
@@ -233,8 +253,8 @@ app.post('/api/live-token', liveTokenLimiter, async (_request, response) => {
   }
   try {
     response.setHeader('Cache-Control', 'no-store');
-    const settings = await getSettings();
-    const token = await createLiveToken(apiKey, { model: settings.liveModel, voice: settings.voiceName });
+    const [settings, launchAt] = await Promise.all([getSettings(), getLaunch()]);
+    const token = await createLiveToken(apiKey, { model: settings.liveModel, voice: settings.voiceName }, Date.now(), { launchAt });
     // A ticket lets this browser request one end-of-session email for this call.
     const ticket = SESSION_SECRET.length >= 32 ? newSessionTicket(SESSION_SECRET).ticket : null;
     response.json({ token, model: settings.liveModel, ticket });
@@ -318,6 +338,7 @@ app.post('/api/ratings', ratingLimiter, async (request, response) => {
     return;
   }
   try {
+    if (rating.comment) rating.comment = await redactPersonal(rating.comment);
     await saveRating({ sessionId, ...rating, at: new Date().toISOString() });
     response.json({ saved: true });
   } catch (error) {
@@ -346,6 +367,7 @@ app.post('/api/feedback', ratingLimiter, async (request, response) => {
   const clientId = typeof body.clientId === 'string' && CLIENT_ID.test(body.clientId) ? body.clientId : undefined;
   const email = typeof body.email === 'string' && body.email.length <= 254 && EMAIL_PATTERN.test(body.email.trim()) ? body.email.trim().toLowerCase() : undefined;
   try {
+    if (rating.comment) rating.comment = await redactPersonal(rating.comment);
     await saveRating({ sessionId, ...rating, kind, clientId, email, at: new Date().toISOString() });
     response.json({ saved: true });
   } catch (error) {
@@ -491,8 +513,15 @@ app.post('/api/waitlist/leave', waitlistLimiter, async (request, response) => {
 });
 
 /**
- * "Type instead" chat. Crisis messages get a fixed reply without calling the AI.
- * Uses NVIDIA NIM when NIM_API_KEY is set, otherwise Gemini (GEMINI_TEXT_MODEL).
+ * "Type instead" chat.
+ * 1. Keyword tripwires (safety.ts): a fixed crisis reply, nothing sent to any AI.
+ * 2. NVIDIA safety screen (nim.ts), when NIM_API_KEY is set: catches indirect
+ *    phrasing the tripwires miss. A suicide or self-harm flag brings up crisis
+ *    support and steers Ayuda's reply with screenedNote; other flags only steer
+ *    the reply. If the screen is slow or down, the chat carries on without it.
+ * 3. The reply: the provider chosen in the Care Console first (NVIDIA Nemotron
+ *    3 Ultra or Gemini), then the other one if it fails. If both fail on a
+ *    message the screen flagged, the fixed crisis reply is sent instead.
  */
 app.post('/api/chat', chatLimiter, async (request, response) => {
   const messages = parseChatMessages(request.body?.messages);
@@ -508,53 +537,60 @@ app.post('/api/chat', chatLimiter, async (request, response) => {
     return;
   }
 
-  if (!process.env.NIM_API_KEY && !process.env.GEMINI_API_KEY) {
+  if (!nimEnabled() && !process.env.GEMINI_API_KEY) {
     response.status(503).json({ error: 'The AI service is not configured yet. Please contact the service owner.' });
     return;
   }
 
-  const settings = await getSettings();
-  if (settings.textProvider === 'gemini' || !process.env.NIM_API_KEY) {
-    if (!process.env.GEMINI_API_KEY) {
-      response.status(503).json({ error: 'The AI service is not configured yet. Please contact the service owner.' });
-      return;
-    }
+  // The screen usually answers in under a second. Wait up to 1.5 s so its
+  // result can steer the reply; if it is slower, write the reply anyway and
+  // still use a late result to bring up crisis support.
+  const screening = screenMessage(latestUserMessage, 8000);
+  const [settings, basePrompt, early] = await Promise.all([getSettings(), textSystemPrompt(), within(screening, 1500)]);
+  const system = early?.unsafe
+    ? `${basePrompt}\n\n${screenedNote(screenedRisk(early) === 'suicide' ? 'suicide' : null, early.categories)}`
+    : basePrompt;
+
+  // A retired or failing saved model falls back to the default chat model only;
+  // the faster Nemotron models missed the risk steps in testing (nim.ts).
+  const viaNim = async () => (await nimChatWithFallback(settings.nimModel, {
+    messages: [{ role: 'system', content: system }, ...messages],
+    maxTokens: 600,
+    timeoutMs: 15_000,
+  }, NIM_DEFAULTS.chat)).text;
+  const viaGemini = async () => {
+    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { apiVersion: 'v1beta' } });
+    const result = await ai.models.generateContent({
+      model: settings.textModel,
+      contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+      config: { systemInstruction: system, maxOutputTokens: 600 },
+    });
+    if (!result.text) throw new Error('Empty reply');
+    return result.text;
+  };
+  const providers: [string, () => Promise<string>][] = [];
+  if (nimEnabled()) providers.push(['NVIDIA NIM', viaNim]);
+  if (process.env.GEMINI_API_KEY) providers.push(['Gemini', viaGemini]);
+  if (settings.textProvider === 'gemini') providers.reverse();
+
+  for (const [name, reply] of providers) {
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { apiVersion: 'v1beta' } });
-      const result = await ai.models.generateContent({
-        model: settings.textModel,
-        contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
-        config: { systemInstruction: TEXT_SYSTEM_PROMPT, maxOutputTokens: 600 },
-      });
-      if (!result.text) throw new Error('Empty reply');
-      response.json({ reply: result.text });
+      const text = await reply();
+      const screened = screenedRisk(early !== undefined ? early : await within(screening, 1500));
+      response.json(screened ? { reply: text, crisis: true, risk: screened } : { reply: text });
+      return;
     } catch (error) {
-      console.error(`Gemini text request failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
-      response.status(502).json({ error: 'The AI service could not respond right now. Please try again in a moment.' });
+      console.error(`${name} text request failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
     }
+  }
+  const screened = screenedRisk(early !== undefined ? early : await within(screening, 3000));
+  if (screened) {
+    // The AI could not answer, but the screen saw risk: send the fixed reply rather than an error.
+    // Its last line says the message wasn't sent to an AI, which isn't true here (the screen read it).
+    response.json({ reply: RISK_RESPONSES[screened].replace(/\n\nThis message was not sent to the AI model\.$/, ''), crisis: true, risk: screened });
     return;
   }
-
-  const nim = createOpenAICompatible({
-    name: 'nvidia-nim',
-    apiKey: process.env.NIM_API_KEY,
-    baseURL: 'https://integrate.api.nvidia.com/v1',
-  });
-
-  try {
-    const result = await generateText({
-      model: nim.chatModel(settings.nimModel),
-      system: TEXT_SYSTEM_PROMPT,
-      messages,
-      maxOutputTokens: 400,
-    });
-
-    response.json({ reply: result.text });
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : 'Unknown provider error';
-    console.error(`NVIDIA NIM request failed: ${detail}`);
-    response.status(502).json({ error: 'The AI service could not respond right now. Please try again in a moment.' });
-  }
+  response.status(502).json({ error: 'The AI service could not respond right now. Please try again in a moment.' });
 });
 
 /**
@@ -568,7 +604,7 @@ app.post('/api/mood/insights', insightLimiter, async (request, response) => {
     response.status(400).json({ error: 'Please send between 1 and 150 check-ins.' });
     return;
   }
-  if (!process.env.GEMINI_API_KEY) {
+  if (!process.env.GEMINI_API_KEY && !nimEnabled()) {
     response.status(503).json({ error: 'AI summaries are not set up yet. Your patterns below still work.' });
     return;
   }
@@ -584,7 +620,13 @@ app.post('/api/mood/insights', insightLimiter, async (request, response) => {
 
 /* Check-in reminders by Web Push. Only the push address and schedule are stored, no mood data. */
 app.get('/api/reminders/config', (_request, response) => {
-  response.json({ enabled: remindersEnabled(), publicKey: remindersPublicKey() });
+  response.json({
+    enabled: remindersEnabled(),
+    publicKey: remindersPublicKey(),
+    // Email and WhatsApp reminders (contacts.ts): need signed links, and a way to send.
+    email: canSign() && (isEmailConfigured() || !isProduction),
+    whatsapp: canSign() && whatsappEnabled(),
+  });
 });
 
 app.post('/api/reminders', reminderLimiter, async (request, response) => {
@@ -637,11 +679,204 @@ app.post('/api/reminders/run', async (request, response) => {
     return;
   }
   try {
-    response.json({ sent: await runDueReminders() });
+    const push = remindersEnabled() ? await runDueReminders() : 0;
+    const contacts = canSign() ? await runContactReminders() : 0;
+    response.json({ sent: push + contacts, push, contacts });
   } catch (error) {
     console.error('Reminder run failed:', error instanceof Error ? error.message : error);
     response.status(503).json({ error: 'Reminders could not be sent right now.' });
   }
+});
+
+/* ── Check-in reminders by email and WhatsApp (contacts.ts, notify.ts) ───────
+ * Double opt-in: an email Confirm link, or a code sent on WhatsApp and typed
+ * into the app. Nothing is stored before that. Every message has a Stop link. */
+
+/** The address links in scheduled messages point to (there's no request to read it from). */
+const appOrigin = () => process.env.PUBLIC_URL?.replace(/\/$/, '') || `http://localhost:${PORT}`;
+const deliverContact = contactDeliverer(appOrigin, SESSION_SECRET);
+const runContactReminders = () => runDueContactReminders(deliverContact);
+
+/** No more than 3 confirmation emails or codes to one address a day, whoever asks. */
+const contactAsks = new Map<string, number[]>();
+function allowContactAsk(id: string, now = Date.now()): boolean {
+  const recent = (contactAsks.get(id) ?? []).filter((at) => now - at < 24 * 60 * 60_000);
+  if (recent.length >= 3) return false;
+  contactAsks.set(id, [...recent, now]);
+  if (contactAsks.size > 5000) contactAsks.delete(contactAsks.keys().next().value!);
+  return true;
+}
+/** Wrong-code attempts per WhatsApp code token. */
+const codeTries = new Map<string, number>();
+const CODE_USED = -1;
+
+type ConfirmData = { c: ContactChannel; a: string; p: ContactPrefs; cid: string | null; h?: string };
+
+async function confirmContact(data: ConfirmData) {
+  const prefs = parseContactPrefs(data.p);
+  if (!prefs) return null;
+  const contact = await saveContact({ channel: data.c, address: data.a, prefs, clientId: typeof data.cid === 'string' && CLIENT_ID.test(data.cid) ? data.cid : null });
+  return {
+    contact,
+    body: {
+      channel: contact.channel,
+      address: describeContact(contact.channel, contact.address),
+      prefs: { daily: contact.daily, dailyMinute: contact.dailyMinute, weekly: contact.weekly },
+      stopToken: stopToken(contact, SESSION_SECRET),
+    },
+  };
+}
+
+/** Step 1: email → sends a Confirm link. WhatsApp → sends a 6-digit code and returns a token for step 2. */
+app.post('/api/reminders/contact', reminderLimiter, async (request, response) => {
+  const channel = request.body?.channel as unknown;
+  const prefs = parseContactPrefs(request.body?.prefs);
+  const clientId = typeof request.body?.clientId === 'string' && CLIENT_ID.test(request.body.clientId) ? request.body.clientId as string : null;
+  if (!canSign() || (channel !== 'email' && channel !== 'whatsapp')) {
+    response.status(503).json({ error: 'Email and WhatsApp reminders are not set up on this server yet.' });
+    return;
+  }
+  if (!prefs) {
+    response.status(400).json({ error: 'Choose a daily reminder, a weekly summary, or both.' });
+    return;
+  }
+
+  if (channel === 'email') {
+    const raw = typeof request.body?.address === 'string' ? request.body.address.trim().toLowerCase() : '';
+    if (raw.length > 254 || !EMAIL_PATTERN.test(raw)) {
+      response.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    if (!isEmailConfigured() && isProduction) {
+      response.status(503).json({ error: 'Email is not set up on this server yet.' });
+      return;
+    }
+    if (!allowContactAsk(contactId('email', raw))) {
+      response.status(429).json({ error: 'We have already sent a few emails to this address today. Please check your inbox and spam folder.' });
+      return;
+    }
+    try {
+      await sendConfirmEmail({ email: raw, prefs, clientId, origin: publicOrigin(request), secret: SESSION_SECRET });
+      response.json({ sent: true });
+    } catch (error) {
+      console.error('Reminder confirmation email failed:', error instanceof Error ? error.message : error);
+      response.status(503).json({ error: "We couldn't send the email just now. Please try again later." });
+    }
+    return;
+  }
+
+  const phone = normalisePhone(request.body?.address);
+  if (!phone) {
+    response.status(400).json({ error: 'Please enter your WhatsApp number, like 024 123 4567, or with the country code, like +44 7700 900123.' });
+    return;
+  }
+  if (!whatsappEnabled()) {
+    response.status(503).json({ error: 'WhatsApp reminders are not set up on this server yet.' });
+    return;
+  }
+  if (!allowContactAsk(contactId('whatsapp', phone))) {
+    response.status(429).json({ error: 'We have already sent a few codes to this number today. Please try again tomorrow.' });
+    return;
+  }
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  try {
+    await sendWhatsApp(phone, whatsappCodeText(code));
+    const token = signedToken('contact-code', { c: 'whatsapp', a: phone, p: prefs, cid: clientId, h: codeMac(code, phone, SESSION_SECRET), exp: Date.now() + 15 * 60_000 }, SESSION_SECRET);
+    response.json({ sent: true, token, address: describeContact('whatsapp', phone) });
+  } catch (error) {
+    console.error('WhatsApp code failed:', error instanceof Error ? error.message : error);
+    response.status(503).json({ error: "We couldn't send a WhatsApp message to this number. Check it's on WhatsApp, or try email instead." });
+  }
+});
+
+/** Step 2 (email): the Confirm button on /reminders?confirm=… */
+app.post('/api/reminders/contact/confirm', reminderLimiter, async (request, response) => {
+  const data = canSign() ? readSignedToken<ConfirmData>('contact-confirm', request.body?.token, SESSION_SECRET) : null;
+  if (!data || data.c !== 'email' || typeof data.a !== 'string') {
+    response.status(400).json({ error: 'This link has expired or is not complete. Please set up email reminders again in the app.' });
+    return;
+  }
+  try {
+    const confirmed = await confirmContact(data);
+    if (!confirmed) {
+      response.status(400).json({ error: 'This link is not valid.' });
+      return;
+    }
+    response.json(confirmed.body);
+  } catch (error) {
+    console.error('Confirming email reminders failed:', error instanceof Error ? error.message : error);
+    response.status(503).json({ error: 'That did not work. Please try again.' });
+  }
+});
+
+/** Step 2 (WhatsApp): the code typed into the app, with the token from step 1. */
+app.post('/api/reminders/contact/verify', reminderLimiter, async (request, response) => {
+  const token = request.body?.token;
+  const data = canSign() ? readSignedToken<ConfirmData>('contact-code', token, SESSION_SECRET) : null;
+  const code = typeof request.body?.code === 'string' ? request.body.code.replace(/\s/g, '') : '';
+  if (!data || data.c !== 'whatsapp' || typeof data.a !== 'string' || typeof data.h !== 'string') {
+    response.status(400).json({ error: 'This code has expired. Please ask for a new one.' });
+    return;
+  }
+  const key = String(token).slice(-43);
+  const tries = codeTries.get(key) ?? 0;
+  if (tries === CODE_USED) {
+    response.status(400).json({ error: 'This code has already been used. Check the reminder settings, or ask for a new code.' });
+    return;
+  }
+  if (tries >= 5) {
+    response.status(429).json({ error: 'Too many wrong codes. Please ask for a new one.' });
+    return;
+  }
+  if (!/^\d{6}$/.test(code) || !sameMac(codeMac(code, data.a, SESSION_SECRET), data.h)) {
+    codeTries.set(key, tries + 1);
+    if (codeTries.size > 5000) codeTries.delete(codeTries.keys().next().value!);
+    response.status(400).json({ error: "That code doesn't match. Please check the WhatsApp message and try again." });
+    return;
+  }
+  codeTries.set(key, CODE_USED); // the same code can't confirm twice
+  try {
+    const confirmed = await confirmContact(data);
+    if (!confirmed) {
+      response.status(400).json({ error: 'This code is not valid.' });
+      return;
+    }
+    const stopUrl = `${publicOrigin(request)}/reminders?stop=${encodeURIComponent(confirmed.body.stopToken)}`;
+    void sendWhatsApp(confirmed.contact.address, whatsappWelcomeText(confirmed.contact, stopUrl))
+      .catch((error: unknown) => console.error('WhatsApp welcome failed:', error instanceof Error ? error.message : error));
+    response.json(confirmed.body);
+  } catch (error) {
+    console.error('Confirming WhatsApp reminders failed:', error instanceof Error ? error.message : error);
+    response.status(503).json({ error: 'That did not work. Please try again.' });
+  }
+});
+
+/** The Stop button on /reminders?stop=…, and Stop in the app. */
+app.post('/api/reminders/contact/stop', reminderLimiter, async (request, response) => {
+  const data = canSign() ? readSignedToken<{ id: string }>('contact-stop', request.body?.token, SESSION_SECRET) : null;
+  if (!data || typeof data.id !== 'string') {
+    response.status(400).json({ error: 'This link is not valid.' });
+    return;
+  }
+  try {
+    await removeContact(data.id);
+    const [channel] = data.id.split(':');
+    response.json({ stopped: true, channel });
+  } catch (error) {
+    console.error('Stopping reminders failed:', error instanceof Error ? error.message : error);
+    response.status(503).json({ error: 'That did not work. Please try again.' });
+  }
+});
+
+/** One-click unsubscribe from the email client's own button (RFC 8058: POST, token in the URL). */
+app.post('/api/reminders/contact/unsubscribe', reminderLimiter, async (request, response) => {
+  const data = canSign() ? readSignedToken<{ id: string }>('contact-stop', request.query.t, SESSION_SECRET) : null;
+  if (!data || typeof data.id !== 'string') {
+    response.status(400).send('Not valid.');
+    return;
+  }
+  await removeContact(data.id).catch(() => undefined);
+  response.send('Unsubscribed.');
 });
 
 /**
@@ -663,6 +898,7 @@ app.post('/api/account/delete', reminderLimiter, async (request, response) => {
     if (deleted.email) {
       await forgetEmail(deleted.email).catch((error: unknown) => console.error('Unlinking activity failed:', error instanceof Error ? error.message : error));
       await leaveWaitlist(deleted.email).catch((error: unknown) => console.error('Leaving waitlist failed:', error instanceof Error ? error.message : error));
+      await removeContact(contactId('email', deleted.email.toLowerCase())).catch((error: unknown) => console.error('Stopping email reminders failed:', error instanceof Error ? error.message : error));
     }
     response.json({ deleted: true });
   } catch (error) {
@@ -706,6 +942,7 @@ app.get('/api/admin/status', requireAdmin, async (_request, response) => {
     reminderCount(),
     getSettings(),
   ]);
+  const [contacts, whatsapp] = await Promise.all([contactCounts(), whatsappStatus()]);
   response.json({
     storage,
     databaseOk: database ? database.ok : null,
@@ -718,9 +955,13 @@ app.get('/api/admin/status', requireAdmin, async (_request, response) => {
     emailProvider: emailProvider(),
     remindersEnabled: remindersEnabled(),
     reminderCount: reminderTotal,
+    contactReminders: contacts,
+    whatsappConfigured: whatsappEnabled(),
+    whatsappStatus: whatsapp,
     ratings,
     voiceName: settings.voiceName,
-    nvidiaConfigured: Boolean(process.env.NIM_API_KEY),
+    nvidiaConfigured: nimEnabled(),
+    safeguards: nimSafeguards(),
     model: settings.nimModel,
     adminConfigured: Boolean(process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.length >= 12),
     sessionSecretConfigured: SESSION_SECRET.length >= 32,
@@ -753,8 +994,8 @@ app.get('/api/admin/analytics', requireAdmin, async (request, response) => {
 });
 
 app.post('/api/admin/analytics/summary', requireAdmin, adminAiLimiter, async (request, response) => {
-  if (!process.env.GEMINI_API_KEY) {
-    response.status(503).json({ error: 'Add GEMINI_API_KEY to write AI summaries.' });
+  if (!process.env.GEMINI_API_KEY && !nimEnabled()) {
+    response.status(503).json({ error: 'Add GEMINI_API_KEY or NIM_API_KEY to write AI summaries.' });
     return;
   }
   try {
@@ -919,7 +1160,7 @@ app.post('/api/professionals/apply', applyLimiter, async (request, response) => 
         const alertTo = process.env.ADMIN_NOTIFY_EMAIL?.trim();
         if (alertTo && EMAIL_PATTERN.test(alertTo)) {
           const open = applicationStats(await readApplications().catch(() => [])).open;
-          await sendEmail({ to: alertTo, ...buildApplicationAlertEmail({ profession: labelFor(PROFESSIONS, application.profession), consoleUrl: `${origin}/admin`, open }), category: 'Applications' })
+          await sendEmail({ to: alertTo, ...buildApplicationAlertEmail({ profession: labelFor(PROFESSIONS, application.profession), consoleUrl: `${origin}${ADMIN_PATH}/applications`, open }), category: 'Applications' })
             .catch((error: unknown) => console.error('Application alert failed:', error instanceof Error ? error.message : 'Unknown error'));
         }
       }
@@ -1073,7 +1314,7 @@ app.get('/api/admin/dashboard', requireAdmin, async (_request, response) => {
 app.get('/api/admin/settings', requireAdmin, async (_request, response) => {
   const [settings, models] = await Promise.all([getSettings(), listModels(process.env.GEMINI_API_KEY)]);
   response.setHeader('Cache-Control', 'no-store');
-  response.json({ settings, defaults: defaultSettings(), voices: VOICES, models, nimAvailable: Boolean(process.env.NIM_API_KEY) });
+  response.json({ settings, defaults: defaultSettings(), voices: VOICES, models, nimAvailable: nimEnabled(), nimModels: NIM_CHAT_MODELS });
 });
 
 app.put('/api/admin/settings', requireAdmin, async (request, response) => {
@@ -1116,11 +1357,29 @@ app.use('/api', (_request, response) => {
   response.status(404).json({ error: 'API route not found.' });
 });
 
-/* Serve the built React app; any non-API path returns index.html (client-side routes /, /mood, /talk, /rate, /admin, /waitlist, /join-as-a-professional). */
+/*
+ * Serve the built React app; any non-API path returns index.html (client-side
+ * routes /, /mood, /talk, /rate, /reminders, /waitlist, /join-as-a-professional, /contact).
+ * The Care Console is served only at ADMIN_PATH, marked so the app opens it
+ * there; at any other address (including /admin when ADMIN_PATH is set) it
+ * doesn't exist.
+ */
 // redirect: false, so /waitlist stays /waitlist (public/waitlist/ holds its photos).
 app.use(express.static(clientDirectory, { index: false, redirect: false }));
-app.get(/.*/, (_request, response) => {
-  response.sendFile(resolve(clientDirectory, 'index.html'));
+let consolePage: string | null = null;
+app.get(/.*/, async (request, response, next) => {
+  if (!isConsolePath(request.path, ADMIN_PATH)) {
+    response.sendFile(resolve(clientDirectory, 'index.html'));
+    return;
+  }
+  try {
+    consolePage ??= consoleHtml(await readFile(resolve(clientDirectory, 'index.html'), 'utf8'), ADMIN_PATH);
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    response.type('html').send(consolePage);
+  } catch (error) {
+    next(error);
+  }
 });
 
 /** Last-resort error handler: friendly JSON errors, no stack traces to the browser. */
@@ -1149,7 +1408,8 @@ app.listen(PORT, '0.0.0.0', () => {
 });
 
 // Reminders need push keys; without them the rest of the app works and reminders report "not set up".
+// Email and WhatsApp reminders run in the same minute loop, with or without push.
 void initReminders(isProduction).then((enabled) => {
-  if (enabled) startReminderLoop();
-  else console.warn('Check-in reminders are off: set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY to enable them.');
-}).catch((error: unknown) => console.error('Reminders could not start:', error instanceof Error ? error.message : error));
+  if (!enabled) console.warn('Push reminders are off: set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY to enable them.');
+}).catch((error: unknown) => console.error('Reminders could not start:', error instanceof Error ? error.message : error))
+  .finally(() => startReminderLoop(canSign() ? runContactReminders : undefined));

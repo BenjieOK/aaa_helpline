@@ -192,3 +192,33 @@ export async function forgetEmail(email: string): Promise<void> {
   const { error } = await supabase.from('activity').update({ email: null }).eq('email', email.toLowerCase());
   if (error) throw new Error(`Supabase: ${error.message}`);
 }
+
+/**
+ * For the weekly summary email: how many mood check-ins this person logged
+ * since `since`, and on how many different days (their local time). Matched
+ * by device id and, for email reminders, by the email the app sent with the
+ * check-in. Only counts are returned: never moods, feelings or notes.
+ */
+export async function checkInCount(who: { clientId: string | null; email?: string | null }, since: number, tzOffset: number): Promise<{ count: number; days: number }> {
+  const from = new Date(since).toISOString();
+  const email = who.email?.toLowerCase() ?? null;
+  const times = new Map<string, string>();
+  const supabase = db();
+  if (supabase) {
+    const queries = [
+      who.clientId ? supabase.from('activity').select('id, started_at').eq('kind', 'mood').eq('client_id', who.clientId).gte('started_at', from).limit(500) : null,
+      email ? supabase.from('activity').select('id, started_at').eq('kind', 'mood').eq('email', email).gte('started_at', from).limit(500) : null,
+    ].filter((query) => query !== null);
+    for (const { data, error } of await Promise.all(queries)) {
+      if (error) throw new Error(`Supabase: ${error.message}`);
+      for (const row of (data ?? []) as { id: string; started_at: string }[]) times.set(row.id, row.started_at);
+    }
+  } else {
+    for (const a of await readActivity()) {
+      if (a.kind !== 'mood' || a.startedAt < from) continue;
+      if ((who.clientId && a.clientId === who.clientId) || (email && a.email === email)) times.set(a.id, a.startedAt);
+    }
+  }
+  const days = new Set([...times.values()].map((at) => new Date(Date.parse(at) - tzOffset * 60_000).toISOString().slice(0, 10)));
+  return { count: times.size, days: days.size };
+}

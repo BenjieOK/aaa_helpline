@@ -10,21 +10,31 @@ export const BRAND = {
   badge: 'AAA',
   org: 'AnyAdvice',
   product: 'AnyAdvice Helpline',
+  /** This app's own address: the app is anyadvice.org (it replaced the earlier landing site). */
   website: 'https://anyadvice.org',
+} as const;
+
+/**
+ * How to reach AnyAdvice, as on the earlier anyadvice.org contact page. Shown on
+ * /contact, in the footer and the policy. WhatsApp is an international number.
+ */
+export const CONTACT = {
+  email: 'theanyadviceapp@gmail.com',
+  whatsApp: '+233 20 509 6044',
+  office: 'Accra, Ghana',
 } as const;
 
 /** The AI companion's name, used in the UI, emails and the voice prompt. */
 export const COMPANION_NAME = 'Ayuda';
 
 /**
- * Where people get the AnyAdvice app to see full counsellor profiles and book.
- * anyadvice.org has no app-store links yet, so this points at the website.
- * When the app is live, set the store links below; the UI shows store buttons
- * only for links that are set.
+ * App-store links for the AnyAdvice app. Empty until it is in the stores; the
+ * UI shows store buttons only for links that are set.
  */
-export const APP_DOWNLOAD_URL = BRAND.website;
 export const APP_STORE_URL = '';
 export const PLAY_STORE_URL = '';
+/** Where "Get the app" goes: a store once there is one, until then the waitlist on this site. */
+export const APP_DOWNLOAD_URL = APP_STORE_URL || PLAY_STORE_URL || `${BRAND.website}/waitlist`;
 
 /**
  * Until a store link is set, the app isn't out yet: every "Get the app" button
@@ -42,19 +52,15 @@ export const APP_NAME = `${BRAND.org} app`;
 export const DEFAULT_LAUNCH_AT = '2027-02-14T00:00:00Z';
 
 /**
- * The public waitlist count and queue places start from this number, so the
- * first person to join sees "11 people" and "#11". The Care Console shows the
- * real number of sign-ups. WAITLIST_COUNT_START on the server replaces it; 0
- * shows real numbers only.
+ * The public waitlist count and queue places start from this number. 0 shows
+ * real numbers only, so the first person to join is "#1" and the page says
+ * "Be one of the first to join" until someone has. WAITLIST_COUNT_START on the
+ * server replaces it. The Care Console always shows the real sign-ups.
  */
-export const WAITLIST_COUNT_START = 10;
+export const WAITLIST_COUNT_START = 0;
 
-/**
- * Link to a counsellor on anyadvice.org. The site has no profile pages yet, so
- * this opens the home page with the counsellor's id; update the pattern once
- * profile pages exist (e.g. `${BRAND.website}/counsellors/${id}`).
- */
-export const counsellorProfileUrl = (id: string) => `${BRAND.website}/?counsellor=${encodeURIComponent(id)}`;
+/** Link to a counsellor's profile on this site: the Talk page opens it (see VoicePage). Used in session emails. */
+export const counsellorProfileUrl = (id: string) => `${BRAND.website}/talk?counsellor=${encodeURIComponent(id)}`;
 
 export type CrisisLine = { label: string; phone: string; note?: string };
 
@@ -71,6 +77,9 @@ export const FIND_A_HELPLINE = 'https://findahelpline.com';
 /** Turns "0800 678 678" into a tappable "tel:0800678678" link. */
 export const telHref = (phone: string) => `tel:${phone.replace(/\s+/g, '')}`;
 
+/** A WhatsApp chat link for an international number such as "+233 24 123 4567" (digits only, no +). */
+export const whatsAppHref = (phone: string) => `https://wa.me/${phone.replace(/\D/g, '')}`;
+
 /**
  * Legal and safeguarding details used by the safeguarding policy and terms of
  * use (shared/policy.ts). TODO(launch): fill in the registered legal entity
@@ -78,20 +87,18 @@ export const telHref = (phone: string) => `tel:${phone.replace(/\s+/g, '')}`;
  * lawyer qualified in Ghana before launch.
  */
 export const LEGAL = {
-  /** The registered legal name of the organisation that runs the service. */
-  operator: 'AnyAdvice',
+  /** The registered legal name of the organisation that runs the service (as on the earlier anyadvice.org legal pages). */
+  operator: 'AnyAdviceApp Ltd',
   /** Country whose laws govern the terms. */
   jurisdiction: 'the Republic of Ghana',
-  /** A monitored inbox for safeguarding concerns and complaints. Empty = point people to the website. */
+  /** A monitored inbox for safeguarding concerns and complaints. Empty = the general contact email (CONTACT.email). */
   safeguardingEmail: '',
   /** Shown on the policy; change when the text changes. */
-  policyVersion: '1.1',
-  policyEffective: '9 December 2026',
+  policyVersion: '1.4',
+  policyEffective: '11 December 2026',
   /** People must be at least this old to use the service on their own. */
   minimumAge: 18,
 } as const;
 
 /** How to reach the safeguarding team, as text. */
-export const safeguardingContact = () => (LEGAL.safeguardingEmail
-  ? `email ${LEGAL.safeguardingEmail}`
-  : `use the contact details on ${BRAND.website.replace(/^https?:\/\//, '')}`);
+export const safeguardingContact = () => `email ${LEGAL.safeguardingEmail || CONTACT.email} or use ${BRAND.website.replace(/^https?:\/\//, '')}/contact`;

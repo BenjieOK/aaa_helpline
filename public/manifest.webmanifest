@@ -1,7 +1,8 @@
 {
-  "name": "AnyAdvice Helpline",
+  "id": "/",
+  "name": "AnyAdvice",
   "short_name": "AnyAdvice",
-  "description": "Talk with Ayuda, an AI wellbeing companion, and check in on your mood.",
+  "description": "Check in on your mood and talk with Ayuda, an AI wellbeing companion.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

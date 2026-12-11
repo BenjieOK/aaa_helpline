@@ -11,6 +11,7 @@
  * someone logged feeling depressed). Nothing is stored.
  */
 import { GoogleGenAI } from '@google/genai';
+import { NIM_DEFAULTS, nimChatWithFallback, nimEnabled } from './nim.js';
 import { BRAND, COMPANION_NAME, CRISIS_LINES } from '../shared/brand.js';
 import {
   analyseMoods, levelOf, moreCautious, sanitizeEntry, TIMES_OF_DAY,
@@ -109,24 +110,44 @@ export function finaliseInsight(raw: unknown, analysis: MoodAnalysis): Insight {
   };
 }
 
-/** Asks Gemini for the summary. Throws if the model can't be reached. */
-export async function generateInsight(request: InsightRequest, apiKey: string, model: string): Promise<{ insight: Insight; analysis: MoodAnalysis }> {
+/**
+ * Asks Gemini for the summary, or NVIDIA Nemotron when Gemini isn't set up or
+ * fails (nim.ts). Throws if neither can write it.
+ */
+export async function generateInsight(request: InsightRequest, apiKey: string | undefined, model: string): Promise<{ insight: Insight; analysis: MoodAnalysis }> {
   const analysis = analyseMoods(request.entries, request.tzOffset);
   if (!analysis) throw new Error('No check-ins');
-  const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1beta' } });
-  const result = await ai.models.generateContent({
-    model,
-    contents: [{ role: 'user', parts: [{ text: `Here are the patterns from my mood check-ins:\n${describeAnalysis(analysis, request.periodLabel)}` }] }],
-    config: {
-      systemInstruction: SYSTEM_PROMPT,
-      responseMimeType: 'application/json',
-      responseJsonSchema: RESPONSE_SCHEMA,
-      maxOutputTokens: 4000,
-      temperature: 0.4,
-    },
-  });
+  const prompt = `Here are the patterns from my mood check-ins:\n${describeAnalysis(analysis, request.periodLabel)}`;
+  const read = (text: string | undefined) => { try { return JSON.parse(text ?? '') as unknown; } catch { return null; } };
   let parsed: unknown = null;
-  try { parsed = JSON.parse(result.text ?? ''); } catch { /* fall back to the rule-based text below */ }
+  if (apiKey) {
+    try {
+      const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1beta' } });
+      const result = await ai.models.generateContent({
+        model,
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: { systemInstruction: SYSTEM_PROMPT, responseMimeType: 'application/json', responseJsonSchema: RESPONSE_SCHEMA, maxOutputTokens: 4000, temperature: 0.4 },
+      });
+      parsed = read(result.text);
+    } catch (error) {
+      if (!nimEnabled()) throw error;
+      console.warn(`Gemini mood summary failed, trying NVIDIA: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+  if (!parsed && nimEnabled()) {
+    // With a JSON schema, a double quote inside a sentence ends the string early
+    // ("steady at" …), so the labels are quoted with single quotes here.
+    const { text } = await nimChatWithFallback(NIM_DEFAULTS.fallback, {
+      messages: [
+        { role: 'system', content: `${SYSTEM_PROMPT} Never put double quotation marks inside your sentences; write mood labels in single quotes, like 'Okay'. Never mention the recommendation kind (such as keep_going) in your text.` },
+        { role: 'user', content: prompt.replace(/"/g, "'") },
+      ],
+      json: { name: 'mood_summary', schema: RESPONSE_SCHEMA },
+      maxTokens: 1500,
+      temperature: 0.4,
+    });
+    parsed = read(text);
+  }
   if (!parsed) throw new Error('The model did not return a summary');
   return { insight: finaliseInsight(parsed, analysis), analysis };
 }

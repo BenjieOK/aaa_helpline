@@ -70,11 +70,22 @@ export function trackActivity(payload: ActivityPayload): void {
 
 export type FeedbackKind = 'talk' | 'chat' | 'mood';
 
-export async function sendFeedback(input: { kind: FeedbackKind; id: string; ticket?: string | null; score: number; comment?: string }): Promise<void> {
+/**
+ * someoneElse: a different person on a shared device. Their rating is sent
+ * without this device's id or saved email, so it isn't counted as the device
+ * owner's in the Care Console.
+ */
+export async function sendFeedback(input: { kind: FeedbackKind; id: string; ticket?: string | null; score: number; comment?: string; someoneElse?: boolean }): Promise<void> {
+  const { someoneElse, ...rating } = input;
   const response = await fetch('/api/feedback', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...input, comment: input.comment?.trim() || undefined, clientId: clientId(), email: knownEmail() }),
+    body: JSON.stringify({
+      ...rating,
+      comment: rating.comment?.trim() || undefined,
+      clientId: someoneElse ? undefined : clientId(),
+      email: someoneElse ? undefined : knownEmail(),
+    }),
   });
   if (!response.ok) {
     const result = await response.json().catch(() => ({})) as { error?: string };

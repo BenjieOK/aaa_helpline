@@ -46,6 +46,9 @@ export const MOOD_LEVELS = [
   { label: 'Excited', a: '#ff6f91', b: '#ffb347', energy: 1.45 },
 ] as const;
 
+/** One emoji per level, for places that can't draw the app's faces (emails, WhatsApp). */
+export const MOOD_EMOJI = ['😢', '😞', '🙁', '😐', '🙂', '😊', '😄', '🤩'] as const;
+
 const STEPS = MOOD_LEVELS.length - 1;
 
 /** The scale position of a step, e.g. levelValue(3) is "Okay". */
@@ -100,6 +103,20 @@ const HAPPY_FEELINGS = [
   'Loved', 'Relieved', 'Content', 'Peaceful', 'Motivated', 'Amused', 'Brave', 'Relaxed',
   'Inspired', 'Connected', 'Energetic', 'Playful', 'Satisfied', 'Amazed', 'Thrilled', 'Passionate',
 ];
+
+/** A face for each feeling, shown on its chip. Decorative: the word carries the meaning. */
+const FEELING_EMOJI: Record<string, string> = {
+  Sad: '😢', Anxious: '😰', Overwhelmed: '😵‍💫', Stressed: '😫', Lonely: '🥺', Hopeless: '😩', Drained: '🫠', Worried: '😟',
+  Angry: '😠', Frustrated: '😤', Scared: '😨', Ashamed: '🙈', Guilty: '😖', Disappointed: '😞', Discouraged: '😔', Irritated: '🙄',
+  Empty: '😶', Numb: '😐', Hurt: '💔', Jealous: '🫤', Embarrassed: '😳', Grieving: '😭', Rejected: '😣', Restless: '😬',
+  Worthless: '🫥', Tired: '😴',
+  Calm: '😌', Content: '☺️', Indifferent: '😑', Peaceful: '🕊️', Unsure: '🤔', Bored: '🥱', Satisfied: '😊', Thoughtful: '🧐',
+  Distracted: '😵', Relieved: '😮‍💨', Okay: '🙂', Hopeful: '🤞', Patient: '🧘',
+  Happy: '😀', Excited: '🤩', Grateful: '🙏', Joyful: '😄', Proud: '🏅', Confident: '😎', Loved: '🥰', Motivated: '💪',
+  Amused: '😆', Brave: '🦁', Relaxed: '🌿', Inspired: '✨', Connected: '🤗', Energetic: '⚡', Playful: '😜', Amazed: '😲',
+  Thrilled: '🥳', Passionate: '😍',
+};
+export const feelingEmoji = (feeling: string): string | undefined => FEELING_EMOJI[feeling];
 
 /** Feelings that count as anger, for "what sets off anger". */
 export const ANGER_FEELINGS = ['Angry', 'Frustrated', 'Irritated'];

@@ -4,19 +4,21 @@
  * directory, and the AnyAdvice app call to action (the waitlist until the app
  * is in the stores).
  *
- * Data comes from shared/counsellors.ts (demo profiles). Booking happens in the
- * AnyAdvice app, so every view points people to the waitlist or the app.
+ * Data comes from shared/counsellors.ts: verified professionals only, and
+ * empty until the first ones are approved, when the directory shows a "coming
+ * soon" screen instead. Booking happens in the AnyAdvice app, so every view
+ * points people to the waitlist or the app.
  */
 import { useMemo, useState } from 'react';
 import {
-  APP_LIVE, APP_NAME, APP_STORE_URL, BRAND, COMPANION_NAME, PLAY_STORE_URL, counsellorProfileUrl,
+  APP_LIVE, APP_NAME, APP_STORE_URL, BRAND, COMPANION_NAME, PLAY_STORE_URL,
 } from '../shared/brand';
 import type { WaitlistSource } from '../shared/waitlist';
 import {
-  CONCERNS, COUNSELLORS, KIND_LABELS, KINDS, concernLabel, formatLabel, nextOpening, weeklyHours,
+  CONCERNS, COUNSELLORS, DIRECTORY_OPEN, KIND_LABELS, KINDS, concernLabel, formatLabel, nextOpening, weeklyHours,
   type Counsellor, type CounsellorMatch, type ProfessionalKind,
 } from '../shared/counsellors';
-import { Icon, Sheet } from './ui';
+import { CrisisContacts, Icon, Sheet } from './ui';
 import { WaitlistAppCta } from './Waitlist';
 
 /** "Dr. Akosua Mensah" → "AM", for the avatar circle. */
@@ -41,9 +43,11 @@ function Stars({ rating }: { rating: number }) {
 function Vitals({ counsellor }: { counsellor: Counsellor }) {
   return (
     <div className="counsellor-vitals">
-      <span className="counsellor-rating" aria-label={`Rated ${counsellor.rating} out of 5 from ${counsellor.reviewCount} reviews`}>
-        <Icon>star</Icon>{counsellor.rating.toFixed(1)} <small>({counsellor.reviewCount})</small>
-      </span>
+      {counsellor.reviewCount > 0 ? (
+        <span className="counsellor-rating" aria-label={`Rated ${counsellor.rating} out of 5 from ${counsellor.reviewCount} reviews`}>
+          <Icon>star</Icon>{counsellor.rating.toFixed(1)} <small>({counsellor.reviewCount})</small>
+        </span>
+      ) : <span className="counsellor-rating is-new"><Icon>new_releases</Icon>New</span>}
       <span className="counsellor-price">GH₵{counsellor.priceGhs}<small>/{counsellor.sessionMinutes} min</small></span>
     </div>
   );
@@ -110,7 +114,7 @@ export function CounsellorCard({ counsellor, onOpen }: { counsellor: Counsellor 
   );
 }
 
-/** Full profile: bio, fees, weekly hours, approaches and testimonials, with links to anyadvice.org and the app. */
+/** Full profile: bio, fees, weekly hours, approaches and testimonials, and where to book. */
 export function CounsellorProfile({ counsellor, onClose }: { counsellor: Counsellor; onClose: () => void }) {
   const opening = nextOpening(counsellor);
   const week = weeklyHours(counsellor);
@@ -122,9 +126,13 @@ export function CounsellorProfile({ counsellor, onClose }: { counsellor: Counsel
           <div>
             <p className="profile-title">{counsellor.title}</p>
             <div className="profile-rating">
-              <Stars rating={counsellor.rating} />
-              <strong>{counsellor.rating.toFixed(1)}</strong>
-              <span>from {counsellor.reviewCount} reviews · {counsellor.yearsExperience} years' experience</span>
+              {counsellor.reviewCount > 0 ? (
+                <>
+                  <Stars rating={counsellor.rating} />
+                  <strong>{counsellor.rating.toFixed(1)}</strong>
+                  <span>from {counsellor.reviewCount} reviews · {counsellor.yearsExperience} years' experience</span>
+                </>
+              ) : <span>New on {BRAND.org} · {counsellor.yearsExperience} years' experience</span>}
             </div>
             {counsellor.crisisTrained && <span className="counsellor-badge"><Icon>verified_user</Icon> Crisis-trained</span>}
           </div>
@@ -164,24 +172,23 @@ export function CounsellorProfile({ counsellor, onClose }: { counsellor: Counsel
           {counsellor.approaches.map((a) => <span key={a} className="is-approach">{a}</span>)}
         </div>
 
-        <h3 className="sheet-subhead">What clients say <small>(sample reviews)</small></h3>
-        <div className="testimonials">
-          {counsellor.testimonials.map((t) => (
-            <figure key={t.quote} className="testimonial">
-              <Stars rating={t.rating} />
-              <blockquote>“{t.quote}”</blockquote>
-              <figcaption>{t.author} · {t.when}</figcaption>
-            </figure>
-          ))}
-        </div>
+        {counsellor.testimonials.length > 0 && (
+          <>
+            <h3 className="sheet-subhead">What clients say</h3>
+            <div className="testimonials">
+              {counsellor.testimonials.map((t) => (
+                <figure key={t.quote} className="testimonial">
+                  <Stars rating={t.rating} />
+                  <blockquote>“{t.quote}”</blockquote>
+                  <figcaption>{t.author} · {t.when}</figcaption>
+                </figure>
+              ))}
+            </div>
+          </>
+        )}
 
         <AppCta />
-        <p className="profile-links">
-          <a href={counsellorProfileUrl(counsellor.id)} target="_blank" rel="noreferrer">
-            View on {BRAND.website.replace(/^https?:\/\//, '')} <Icon>open_in_new</Icon>
-          </a>
-        </p>
-        <p className="fine-print">Demo directory: sample profile, schedule and reviews, not a real professional.</p>
+        <p className="fine-print">Registration, identity and safeguarding checked by {BRAND.org} before listing. You can still check a professional's licence with their regulator.</p>
       </div>
     </Sheet>
   );
@@ -211,7 +218,6 @@ export function CounsellorPanel({ counsellors, onClose, onOpen, onBrowse }: {
       </div>
       <div className="panel-footer">
         <AppCta compact />
-        <p className="demo-note"><Icon>science</Icon> Demo directory: sample profiles, not real professionals.</p>
       </div>
     </aside>
   );
@@ -256,9 +262,11 @@ export function DirectorySheet({ onClose, onOpen, initialConcern = '' }: {
     return [...list].sort(sorters[sort]);
   }, [concern, format, kind, language, query, sort]);
 
+  if (!DIRECTORY_OPEN) return <DirectoryComingSoon onClose={onClose} />;
+
   return (
     <Sheet title="Counsellors & therapists" icon="groups" onClose={onClose} wide>
-      <p className="sheet-copy">Browse {COUNSELLORS.length} professionals on {BRAND.org}. Open a profile to see their available times, fees, ratings and what clients say.</p>
+      <p className="sheet-copy">Browse {COUNSELLORS.length} {COUNSELLORS.length === 1 ? 'professional' : 'professionals'} on {BRAND.org}. Open a profile to see their available times, fees, ratings and what clients say.</p>
       <div className="directory-kinds" role="tablist" aria-label="Type of professional">
         {(['all', ...KINDS] as const).map((k) => (
           <button key={k} type="button" role="tab" aria-selected={kind === k} className={kind === k ? 'is-on' : ''} onClick={() => setKind(k)}>
@@ -305,7 +313,31 @@ export function DirectorySheet({ onClose, onOpen, initialConcern = '' }: {
         {results.length === 0 && <p className="counsellor-empty">No one matches those filters. Try removing one.</p>}
       </div>
       <AppCta />
-      <p className="fine-print">Demo directory: sample profiles, schedules and reviews, not real professionals.</p>
+      <p className="fine-print">Every professional's registration, identity and safeguarding training is checked before they're listed.</p>
+    </Sheet>
+  );
+}
+
+/** What the directory shows before the first verified professionals are listed. */
+function DirectoryComingSoon({ onClose }: { onClose: () => void }) {
+  return (
+    <Sheet title="Counsellors & therapists" icon="groups" onClose={onClose} wide>
+      <div className="directory-soon">
+        <span className="directory-soon-icon" aria-hidden="true"><Icon>verified_user</Icon></span>
+        <h3>We're welcoming our first verified professionals</h3>
+        <p>
+          Every counsellor, therapist and psychologist on {BRAND.org} is checked first: their registration with the regulator,
+          their identity, an interview and safeguarding training. They'll appear here as soon as they're approved.
+        </p>
+        <ul className="directory-soon-steps">
+          <li><Icon>notifications_active</Icon><span><strong>Hear when you can book.</strong> Join the waitlist below and we'll let you know.</span></li>
+          <li><Icon>graphic_eq</Icon><span><strong>Talk now.</strong> {COMPANION_NAME} is here any time to listen and help you think things through.</span></li>
+          <li><Icon>work</Icon><span><strong>Are you a professional?</strong> <a href="/join-as-a-professional">Apply to join {BRAND.org}</a>.</span></li>
+        </ul>
+      </div>
+      <AppCta />
+      <h3 className="sheet-subhead">If you need a person now</h3>
+      <CrisisContacts />
     </Sheet>
   );
 }

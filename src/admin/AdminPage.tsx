@@ -1,6 +1,6 @@
 /**
- * Care Console (/admin): sign-in, then a top menu of sections. Each section
- * has its own address (/admin/applications, /admin/waitlist...), so a reload
+ * Care Console (at ADMIN_PATH; /admin in development): sign-in, then a top menu of sections. Each section
+ * has its own address (<console>/applications, <console>/waitlist...), so a reload
  * or a shared link opens the same place.
  *
  * Main menu:
@@ -36,7 +36,9 @@ import {
 import { countryName, flag } from '../../shared/countries';
 import { Countdown } from '../Waitlist';
 import { levelOf, MOOD_LEVELS } from '../../shared/mood';
-import { Icon, LogoBadge, ThemeToggle } from '../ui';
+import { Icon, LogoBadge, ThemeToggle, WhatsAppIcon } from '../ui';
+import { whatsAppHref } from '../../shared/brand';
+import { consoleBase } from '../consolePath';
 import { Bars, ChartCard, Columns, Line, type Series } from './charts';
 
 type AdminStatus = {
@@ -44,6 +46,7 @@ type AdminStatus = {
   voiceModel: string;
   voiceName: string;
   nvidiaConfigured: boolean;
+  safeguards: { safety: string | null; pii: string | null };
   textModel: string;
   emailConfigured: boolean;
   emailProvider: 'mailtrap' | 'smtp' | 'none';
@@ -53,6 +56,9 @@ type AdminStatus = {
   syncAvailable: boolean;
   remindersEnabled: boolean;
   reminderCount: number | null;
+  contactReminders: { email: number; whatsapp: number } | null;
+  whatsappConfigured: boolean;
+  whatsappStatus: 'ready' | 'not_ready' | null;
   adminConfigured: boolean;
   sessionSecretConfigured: boolean;
   totpEnabled: boolean;
@@ -62,7 +68,7 @@ type AdminStatus = {
 };
 
 type Brief = { headline: string; overview: string; highlights: string[]; watch: string[]; actions: string[]; at: string };
-type SettingsResponse = { settings: AiSettings & { saved: boolean }; defaults: AiSettings; voices: { name: string; style: string }[]; models: ModelOptions; nimAvailable: boolean };
+type SettingsResponse = { settings: AiSettings & { saved: boolean }; defaults: AiSettings; voices: { name: string; style: string }[]; models: ModelOptions; nimAvailable: boolean; nimModels: { id: string; note: string }[] };
 
 type DashApp = { id: string; name: string; profession: string; status: ApplicationStatus; createdAt: string; country: string };
 type Dash = {
@@ -90,8 +96,11 @@ const SECTIONS: { id: Section; label: string; icon: string; blurb: string; more?
   { id: 'security', label: 'Security', icon: 'shield_lock', blurb: 'Sign-in protection, safeguards and the audit log', more: true },
   { id: 'system', label: 'System', icon: 'settings', blurb: 'Configuration and the launch checklist', more: true },
 ];
+/** The console's own address, from the page (consolePath.ts). */
+const BASE = consoleBase() ?? '/admin';
+
 const sectionFromPath = (): Section => {
-  const id = window.location.pathname.replace(/^\/admin\/?/, '').split('/')[0];
+  const id = window.location.pathname.slice(BASE.length).replace(/^\//, '').split('/')[0];
   return SECTIONS.some((s) => s.id === id) ? id as Section : 'dashboard';
 };
 
@@ -277,7 +286,7 @@ export function AdminPage() {
   }, [section]);
 
   const go = useCallback((next: Section) => {
-    const path = next === 'dashboard' ? '/admin' : `/admin/${next}`;
+    const path = next === 'dashboard' ? BASE : `${BASE}/${next}`;
     if (window.location.pathname !== path) window.history.pushState(null, '', path);
     setSection(next);
     window.scrollTo({ top: 0 });
@@ -830,7 +839,7 @@ function Feedback({ data }: { data: Analytics }) {
 
 // ── AI & voice settings ───────────────────────────────────────────────────────
 
-function ModelSelect({ id, label, hint, value, options, onChange }: { id: string; label: string; hint: string; value: string; options: string[]; onChange: (value: string) => void }) {
+function ModelSelect({ id, label, hint, value, options, onChange, example = 'gemini-2.5-flash' }: { id: string; label: string; hint: string; value: string; options: string[]; onChange: (value: string) => void; example?: string }) {
   const known = options.includes(value);
   const [custom, setCustom] = useState(!known);
   return (
@@ -849,7 +858,7 @@ function ModelSelect({ id, label, hint, value, options, onChange }: { id: string
         {options.map((o) => <option key={o} value={o}>{o}</option>)}
         <option value="__custom">Other model…</option>
       </select>
-      {custom && <input type="text" value={value} onChange={(event) => onChange(event.target.value)} placeholder="e.g. gemini-2.5-flash" aria-label={`${label}: model name`} />}
+      {custom && <input type="text" value={value} onChange={(event) => onChange(event.target.value)} placeholder={`e.g. ${example}`} aria-label={`${label}: model name`} />}
     </div>
   );
 }
@@ -943,11 +952,15 @@ function AiSettingsPanel({ onSignedOut }: { onSignedOut: () => void }) {
           {draft.textProvider === 'gemini' ? (
             <ModelSelect id="text-model" label="Text chat model" hint="Gemini model for the text chat." value={draft.textModel} options={withCurrent(info.models.text, draft.textModel)} onChange={(textModel) => set({ textModel })} />
           ) : (
-            <div className="setting-field">
-              <label htmlFor="nim-model">NVIDIA model</label>
-              <p>Model id from build.nvidia.com.</p>
-              <input id="nim-model" type="text" value={draft.nimModel} onChange={(event) => set({ nimModel: event.target.value })} />
-            </div>
+            <ModelSelect
+              id="nim-model"
+              label="NVIDIA model"
+              hint={`${info.nimModels.map((m) => `${m.id.split('/')[1]}: ${m.note.toLowerCase()}`).join('; ')}. Faster Nemotron models missed the risk steps in testing, so use another model only after running the safety scenarios. If it fails, Gemini answers.`}
+              value={draft.nimModel}
+              options={withCurrent(info.nimModels.map((m) => m.id), draft.nimModel)}
+              onChange={(nimModel) => set({ nimModel })}
+              example="nvidia/nemotron-3.5-bolt-e4b"
+            />
           )}
           <ModelSelect id="insights-model" label="Summary model" hint="Writes mood summaries for people and the AI summary here." value={draft.insightsModel} options={withCurrent(info.models.text, draft.insightsModel)} onChange={(insightsModel) => set({ insightsModel })} />
         </div>
@@ -990,6 +1003,14 @@ function SystemPanel({ status }: { status: AdminStatus }) {
       <div className="status-grid">
         <StatusCard title="Voice calls (Gemini Live)" detail={status.voiceConfigured ? `${status.voiceModel} · voice ${status.voiceName}` : 'API key not set'} ok={status.voiceConfigured} icon="graphic_eq" />
         <StatusCard title="Text chat" detail={status.textModel} ok={status.voiceConfigured || status.nvidiaConfigured} icon="chat" />
+        <StatusCard
+          title="AI safety screen (NVIDIA)"
+          detail={status.safeguards.safety
+            ? `Chat messages checked for hidden risk${status.safeguards.pii ? ' · names and numbers removed from reviews' : ''}`
+            : 'Off · keyword checks only. Add NIM_API_KEY to turn it on'}
+          ok={Boolean(status.safeguards.safety)}
+          icon="health_and_safety"
+        />
         <StatusCard title="Session emails" detail={status.emailProvider === 'mailtrap' ? 'Sending with Mailtrap' : status.emailProvider === 'smtp' ? 'Sending with SMTP' : 'No provider · dev outbox only'} ok={status.emailConfigured} icon="mail" />
         <StatusCard title="Admin sign-in" detail={status.adminConfigured && status.sessionSecretConfigured ? 'Protected and configured' : 'Configuration incomplete'} ok={status.adminConfigured && status.sessionSecretConfigured} icon="admin_panel_settings" />
         <StatusCard
@@ -1001,6 +1022,17 @@ function SystemPanel({ status }: { status: AdminStatus }) {
           icon="database"
         />
         <StatusCard title="Check-in reminders" detail={status.remindersEnabled ? `Push on · ${status.reminderCount ?? '?'} ${status.reminderCount === 1 ? 'device' : 'devices'}` : 'Push keys not set'} ok={status.remindersEnabled} icon="notifications_active" />
+        <StatusCard
+          title="Email & WhatsApp reminders"
+          detail={[
+            `Email ${status.emailConfigured ? 'on' : 'off'} · ${status.contactReminders?.email ?? '?'} signed up`,
+            status.whatsappConfigured
+              ? `WhatsApp ${status.whatsappStatus === 'ready' ? 'connected' : status.whatsappStatus === 'not_ready' ? 'not connected: scan the QR code in WAHA' : 'unreachable'} · ${status.contactReminders?.whatsapp ?? '?'} signed up`
+              : 'WhatsApp not set up (WAHA_URL)',
+          ].join(' · ')}
+          ok={status.emailConfigured && (!status.whatsappConfigured || status.whatsappStatus === 'ready')}
+          icon="forward_to_inbox"
+        />
       </div>
       <section className="admin-panel">
         <div className="panel-heading"><span className="panel-icon"><Icon>privacy_tip</Icon></span><div><h2>What is stored</h2><p>For your privacy notice and data protection records</p></div></div>
@@ -1016,7 +1048,7 @@ function SystemPanel({ status }: { status: AdminStatus }) {
           <li><Icon>check_circle</Icon><span><strong>Legal and clinical review.</strong> A Ghanaian lawyer reviews the policy; a licensed clinician reviews Ayuda's guide and the safety scenarios.</span></li>
           <li><Icon>check_circle</Icon><span><strong>Data protection.</strong> Register with the Data Protection Commission and complete an impact assessment: usage records linked to an email are health-related personal data.</span></li>
           <li><Icon>check_circle</Icon><span><strong>Keep keys private.</strong> Store Gemini, Mailtrap/SMTP, Supabase and admin secrets in your host's secret manager.</span></li>
-          <li><Icon>check_circle</Icon><span><strong>Replace the demo directory.</strong> Load verified, licensed professionals before launch.</span></li>
+          <li><Icon>check_circle</Icon><span><strong>List your first professionals.</strong> The directory is empty until you approve applicants and add them (with their consent) to shared/counsellors.ts.</span></li>
         </ul>
       </section>
     </>
@@ -1277,7 +1309,10 @@ function WaitlistPanel({ onSignedOut }: { onSignedOut: () => void }) {
                     <td className="num">{e.position + data.countStart}</td>
                     <th scope="row">
                       <strong className="waitlist-name">{e.name}</strong>
-                      <small className="waitlist-contact">{e.email}{e.phone ? ` · ${e.phone}` : ''}</small>
+                      <small className="waitlist-contact">
+                        {e.email}
+                        {e.phone && <> · {e.phone} <a className="wa-link" href={whatsAppHref(e.phone)} target="_blank" rel="noreferrer" aria-label={`WhatsApp ${e.name} on ${e.phone}`} title="Open in WhatsApp"><WhatsAppIcon /></a></>}
+                      </small>
                       <small className="waitlist-tags">
                         <em className={`waitlist-role is-${e.role}`}>{e.role === 'professional' ? 'Professional' : 'Support'}</em>
                         {WAITLIST_SOURCES[e.source]} · {countryName(e.country)}
@@ -1669,6 +1704,7 @@ function ApplicationDetail({ application: a, onBack, onSaved, onRemoved, onSigne
       <div className="app-contact">
         <a href={`mailto:${a.email}`}><Icon>mail</Icon>{a.email}</a>
         <a href={`tel:${a.phone.replace(/\s/g, '')}`}><Icon>call</Icon>{a.phone}</a>
+        <a className="is-whatsapp" href={whatsAppHref(a.phone)} target="_blank" rel="noreferrer" aria-label={`WhatsApp ${a.firstName} on ${a.phone}`}><WhatsAppIcon />WhatsApp</a>
         <span><Icon>location_on</Icon>{flag(a.country)} {[a.city, countryName(a.country)].filter(Boolean).join(', ')}</span>
       </div>
 

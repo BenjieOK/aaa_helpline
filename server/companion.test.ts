@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { textInstructions, voiceInstructions } from './companion.js';
+import { context, textInstructions, voiceInstructions } from './companion.js';
 
-const prompts = { voice: voiceInstructions(), text: textInstructions() };
+const NOW = new Date('2026-12-11T02:10:00Z');
+const prompts = { voice: voiceInstructions({ now: NOW }), text: textInstructions({ now: NOW }) };
 
 for (const [name, prompt] of Object.entries(prompts)) {
   test(`${name} prompt keeps Ayuda within an AI companion's role`, () => {
@@ -42,8 +43,35 @@ for (const [name, prompt] of Object.entries(prompts)) {
   });
 }
 
-test('only the voice prompt mentions the find_counsellors tool', () => {
-  assert.match(prompts.voice, /find_counsellors/);
-  assert.doesNotMatch(prompts.text, /find_counsellors/);
-  assert.match(prompts.text, /counsellor directory in this app/);
+test('only the voice prompt mentions the find_counsellors tool, and only when professionals are listed', () => {
+  const open = { voice: voiceInstructions({ now: NOW, directoryOpen: true }), text: textInstructions({ now: NOW, directoryOpen: true }) };
+  assert.match(open.voice, /find_counsellors/);
+  assert.doesNotMatch(open.text, /find_counsellors/);
+  assert.match(open.text, /counsellor directory in this app/);
+
+  const closed = { voice: voiceInstructions({ now: NOW, directoryOpen: false }), text: textInstructions({ now: NOW, directoryOpen: false }) };
+  for (const prompt of Object.values(closed)) {
+    assert.doesNotMatch(prompt, /find_counsellors/);
+    assert.match(prompt, /no professionals listed yet/);
+    assert.match(prompt, /never invent one/);
+    assert.match(prompt, /Accra Psychiatric Hospital/);
+  }
+});
+
+test('the context section knows the time, the app and the launch date', () => {
+  const late = context('voice', { now: NOW, directoryOpen: false, launchAt: '2027-02-14T00:00:00Z' });
+  assert.match(late, /Friday 11 December 2026, 02:10 in Ghana \(GMT\)/);
+  assert.match(late, /late at night/);
+  assert.match(late, /how they are sleeping/);
+  assert.match(late, /planned to open on Sunday 14 February 2027/);
+  assert.match(late, /Urgent help \(bottom right\)/);
+  assert.match(late, /Mood check-in/);
+  assert.match(late, /never leaves their device/);
+
+  const noon = context('text', { now: new Date('2026-12-11T12:00:00Z'), launchAt: null });
+  assert.match(noon, /afternoon/);
+  assert.doesNotMatch(noon, /how they are sleeping/);
+  assert.match(noon, /launch date has not been announced/);
+  assert.match(noon, /text chat/);
+  assert.doesNotMatch(noon, /captions button/);
 });

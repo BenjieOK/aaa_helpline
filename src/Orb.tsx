@@ -189,6 +189,9 @@ export function Orb({ mode, dark, getLevel, tint, className = '' }: Props) {
     const resize = () => {
       const { width, height } = host.getBoundingClientRect();
       renderer.setSize(width, height, false);
+      // Smaller spheres get smaller points, or they pile up into a solid blob
+      // (white under additive blending in dark mode). 400px and up keep full size.
+      uniforms.uSize.value = 22 * renderer.getPixelRatio() * Math.min(1, Math.max(0.45, Math.sqrt(width / 400)));
       camera.aspect = width / Math.max(height, 1);
       camera.updateProjectionMatrix();
     };

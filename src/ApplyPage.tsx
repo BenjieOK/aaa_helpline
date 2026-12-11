@@ -16,7 +16,7 @@ import {
 } from '../shared/professionals';
 import { PolicyLink } from './Policy';
 import { celebrate } from './Waitlist';
-import { Icon, LogoLockup, ThemeToggle } from './ui';
+import { Icon, LogoLockup, SiteFooter, ThemeToggle } from './ui';
 
 const COUNTRIES = countryOptions();
 
@@ -299,7 +299,7 @@ export function ApplyPage() {
           </>
         )}
       </main>
-      <footer className="site-footer"><span>{BRAND.org} · {APP_NAME}</span><a href="/">Back to {BRAND.product}</a></footer>
+      <SiteFooter />
     </div>
   );
 }

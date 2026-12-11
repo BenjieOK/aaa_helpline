@@ -1,0 +1,8 @@
+# anyadvice.org
+User-agent: *
+Disallow: /api/
+Disallow: /rate
+Disallow: /reminders
+Allow: /
+
+Sitemap: https://anyadvice.org/sitemap.xml

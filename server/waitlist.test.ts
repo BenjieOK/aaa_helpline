@@ -117,18 +117,18 @@ test('the countdown defaults to 14 February 2027 (Ghana midnight) unless APP_LAU
   }
 });
 
-test('the public count starts at 10 unless WAITLIST_COUNT_START says otherwise', () => {
+test('the public count shows real numbers unless WAITLIST_COUNT_START says otherwise', () => {
   const saved = process.env.WAITLIST_COUNT_START;
   try {
     delete process.env.WAITLIST_COUNT_START;
+    assert.equal(countStart(), 0, 'real numbers by default');
+    process.env.WAITLIST_COUNT_START = '10';
     assert.equal(countStart(), 10);
-    process.env.WAITLIST_COUNT_START = '0';
-    assert.equal(countStart(), 0, '0 shows real numbers only');
     process.env.WAITLIST_COUNT_START = '25';
     assert.equal(countStart(), 25);
     for (const bad of ['-3', '2.5', 'lots']) {
       process.env.WAITLIST_COUNT_START = bad;
-      assert.equal(countStart(), 10, bad);
+      assert.equal(countStart(), 0, bad);
     }
   } finally {
     if (saved === undefined) delete process.env.WAITLIST_COUNT_START;
@@ -247,10 +247,10 @@ test('the confirmation email escapes the name and carries the place, preferences
 
 test('until the app is in the stores, the session email offers the waitlist instead of a download', async () => {
   const { buildSessionEmail } = await import('./mail.js');
-  const { COUNSELLORS } = await import('../shared/counsellors.js');
+  const { SAMPLE_COUNSELLORS } = await import('./counsellors.fixture.js');
   const email = buildSessionEmail({
     startedAt: new Date('2026-12-09T10:00:00Z'), durationSec: 300, rateUrl: (s) => `https://h.example/rate?s=${s}`,
-    counsellors: COUNSELLORS.slice(0, 1), transcript: null, waitlistUrl: 'https://h.example/waitlist?from=email',
+    counsellors: SAMPLE_COUNSELLORS.slice(0, 1), transcript: null, waitlistUrl: 'https://h.example/waitlist?from=email',
   });
   assert.match(email.html, /Join the waitlist/);
   assert.match(email.html, /waitlist\?from=email/);

@@ -65,8 +65,12 @@ export function contentSecurityPolicy(options: { scriptHashes: string[]; supabas
   return policy.join('; ');
 }
 
-/** Sets the security headers on every response. */
-export function securityHeaders(options: { csp: string; production: boolean }) {
+/**
+ * Sets the security headers on every response. HSTS covers this host only by
+ * default: on the main domain (anyadvice.org) `includeSubDomains` would force
+ * HTTPS on every *.anyadvice.org address too, so it is opt-in (HSTS_INCLUDE_SUBDOMAINS=1).
+ */
+export function securityHeaders(options: { csp: string; production: boolean; hstsSubdomains?: boolean }) {
   return (_request: Request, response: Response, next: NextFunction) => {
     response.setHeader('Content-Security-Policy', options.csp);
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -76,9 +80,87 @@ export function securityHeaders(options: { csp: string; production: boolean }) {
     response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     response.setHeader('X-DNS-Prefetch-Control', 'off');
-    if (options.production) response.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    if (options.production) response.setHeader('Strict-Transport-Security', `max-age=31536000${options.hstsSubdomains ? '; includeSubDomains' : ''}`);
     next();
   };
+}
+
+/**
+ * Sends www.<host> to the bare domain from PUBLIC_URL (e.g. www.anyadvice.org →
+ * anyadvice.org), keeping the path and query. 301 for reads, 308 for writes so
+ * the method and body survive. Other hosts (localhost, the onrender.com
+ * address used by health checks) are left alone.
+ */
+export function canonicalHost(publicUrl: string | undefined) {
+  let canonical: URL | null = null;
+  try { canonical = publicUrl ? new URL(publicUrl) : null; } catch { canonical = null; }
+  return (request: Request, response: Response, next: NextFunction) => {
+    const host = request.get('host')?.toLowerCase();
+    if (canonical && host === `www.${canonical.host}`) {
+      response.redirect(request.method === 'GET' || request.method === 'HEAD' ? 301 : 308, `${canonical.origin}${request.originalUrl}`);
+      return;
+    }
+    next();
+  };
+}
+
+/**
+ * Pages of the earlier anyadvice.org site and where they are now, so old links,
+ * bookmarks and search results still land somewhere useful. Trailing slashes
+ * (the old site used /privacy/) are matched too.
+ */
+export const LEGACY_REDIRECTS: Record<string, string> = {
+  '/privacy': '/safeguarding#privacy',
+  '/terms': '/safeguarding',
+  '/careers': '/contact?subject=Careers',
+  '/index.html': '/',
+};
+
+export function legacyRedirects(request: Request, response: Response, next: NextFunction): void {
+  if (request.method !== 'GET' && request.method !== 'HEAD') { next(); return; }
+  const path = request.path.length > 1 ? request.path.replace(/\/+$/, '') : request.path;
+  const target = LEGACY_REDIRECTS[path.toLowerCase()];
+  if (target) { response.redirect(301, target); return; }
+  next();
+}
+
+/** First path segments the app already uses, so the console can't be hidden behind one of them. */
+const RESERVED = new Set(['api', 'talk', 'mood', 'waitlist', 'contact', 'rate', 'safeguarding', 'join-as-a-professional', 'apply', 'assets', 'privacy', 'terms', 'careers', 'waitlist']);
+
+/**
+ * The Care Console's address. ADMIN_PATH should be a long, unguessable single
+ * segment such as /console-k3v9t2xq7m; then /admin is just an unknown page.
+ * Unset or invalid (with a warning) means /admin. Letters, digits, - and _ only.
+ */
+export function parseAdminPath(raw: string | undefined, warn: (message: string) => void = console.warn): string {
+  const value = raw?.trim().replace(/\/+$/, '');
+  if (!value) return '/admin';
+  const path = value.startsWith('/') ? value : `/${value}`;
+  if (!/^\/[a-z0-9][a-z0-9_-]{2,63}$/i.test(path) || RESERVED.has(path.slice(1).toLowerCase())) {
+    warn('ADMIN_PATH must be one path segment of letters, digits, - or _ (3 to 64 characters) that the app does not already use. Using /admin.');
+    return '/admin';
+  }
+  if (path.length < 13) warn('ADMIN_PATH is short enough to guess; use 12 or more random characters.');
+  return path;
+}
+
+/** Whether a request path is the console or one of its sections (/console-x, /console-x/waitlist). */
+export const isConsolePath = (path: string, adminPath: string) => path === adminPath || path.startsWith(`${adminPath}/`);
+
+/**
+ * The console page: index.html plus a marker telling the app to open the Care
+ * Console here, and noindex. Only console addresses get this, so the secret
+ * path never appears in the public JavaScript or on any other page.
+ */
+export const consoleHtml = (indexHtml: string, adminPath: string) => indexHtml.replace(
+  '</head>',
+  `    <meta name="aaa-console" content="${adminPath}" />\n    <meta name="robots" content="noindex, nofollow" />\n  </head>`,
+);
+
+/** Keeps private pages out of search results: the Care Console, the rating page and the API. */
+export function noIndexPrivate(request: Request, response: Response, next: NextFunction): void {
+  if (/^\/(admin|rate|reminders|api)(\/|$)/.test(request.path)) response.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  next();
 }
 
 const UNSAFE = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);

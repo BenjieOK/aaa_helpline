@@ -1,7 +1,8 @@
 /*
  * AnyAdvice Helpline service worker: shows check-in reminder notifications
  * sent by the server (Web Push) and opens the Mood check-in when tapped.
- * It does not cache pages or store any data.
+ * "Later" closes the notification and tells an open app to hide its in-app
+ * reminder until the next one. It does not cache pages or store any data.
  */
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
@@ -9,25 +10,34 @@ self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim(
 self.addEventListener('push', (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch { data = { body: event.data && event.data.text() }; }
-  event.waitUntil(self.registration.showNotification(data.title || 'Mood check-in', {
-    body: data.body || 'How are you feeling right now?',
+  event.waitUntil(self.registration.showNotification(data.title || 'Time for your check-in', {
+    body: data.body || 'How are you feeling right now? It takes 10 seconds.',
     icon: '/icon-192.png',
     badge: '/badge-96.png',
     tag: 'mood-checkin',
     renotify: true,
-    data: { url: data.url || '/mood' },
+    timestamp: Date.now(),
+    actions: [
+      { action: 'checkin', title: 'Check in' },
+      { action: 'later', title: 'Later' },
+    ],
+    data: { url: data.url || '/mood?checkin' },
   }));
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const url = new URL(event.notification.data?.url || '/mood', self.location.origin).href;
+  const windows = () => self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  if (event.action === 'later') {
+    event.waitUntil(windows().then((list) => list.forEach((client) => client.postMessage({ type: 'checkin-later' }))));
+    return;
+  }
+  const url = new URL(event.notification.data?.url || '/mood?checkin', self.location.origin).href;
   event.waitUntil((async () => {
-    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const open = windows.find((client) => client.url.startsWith(self.location.origin));
+    const open = (await windows()).find((client) => client.url.startsWith(self.location.origin));
     if (open) {
       await open.focus();
-      if (!open.url.endsWith('/mood')) await open.navigate(url).catch(() => undefined);
+      await open.navigate(url).catch(() => undefined);
       return;
     }
     await self.clients.openWindow(url);

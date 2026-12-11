@@ -80,14 +80,14 @@ AnyAdvice must name a person for each role before launch (TODO). One person may 
 
 | Risk | Safeguards in the product | Remaining gap |
 | --- | --- | --- |
-| A user in crisis relies on Ayuda instead of emergency help | Consent sheet and policy say it is not an emergency service; **Urgent help** on every screen; crisis lines open automatically when risk words are heard; Ayuda is instructed to urge 112 and the helpline and to keep supporting while they reach out | Keyword checks miss indirect language and local languages. No human monitors sessions. |
+| A user in crisis relies on Ayuda instead of emergency help | Consent sheet and policy say it is not an emergency service; **Urgent help** on every screen; crisis lines open automatically when risk words are heard; in the text chat an NVIDIA safety model also reads each message and catches indirect phrasing; Ayuda is instructed to urge 112 and the helpline and to keep supporting while they reach out | Voice relies on keywords only. Neither check reads Twi, Ga or Ewe reliably. No human monitors sessions. |
 | Ayuda gives harmful content (method details, encouragement) | Safe-messaging rules in the prompt; in text chat, risk messages never reach the AI (fixed reply from `RISK_RESPONSES`); prompt tests | Voice replies come straight from the model; the prompt is the only control. Needs red-team testing before each release. |
 | Ayuda oversteps its role (diagnosis, medication, therapy, false credentials) | `ROLE` and `BOUNDARIES` in the prompt; protected titles named; prompt tests | Model drift. Re-test when the Gemini model changes. |
 | Dependence or isolation | Prompt tells Ayuda not to foster dependence and to encourage real-world support; 30-minute session cap | No usage limits across sessions. |
 | A child uses the service | 18+ confirmation and policy; prompt adapts language and encourages a trusted adult | Age is self-declared. |
 | Abuse or domestic violence disclosure | Prompt: believe, not their fault, safety now, 112, police 191, DOVVSU; fixed text reply | DOVVSU's direct number is not shown until verified. |
 | Data exposure (emails, backup, transcripts) | No conversation storage; transcript emailed only by choice; notes never uploaded; Row Level Security; secret key server-only | Emails can be read by others with access to the inbox. |
-| Unsafe or unlicensed professional in the directory | Policy says professionals are independent; profiles labelled as samples | **Demo data must be replaced** with verified, licensed professionals before launch. |
+| Unsafe or unlicensed professional in the directory | The directory ships empty; professionals are added only after the Care Console checks (registration, identity, interview, safeguarding) and with their consent. While it is empty, Ayuda's `find_counsellors` tool is off and her prompt forbids inventing anyone | Keep the verification checklist mandatory; review listed professionals' registration yearly. |
 | Facial-expression reading misread or felt as surveillance | Camera off by default; reading is on the device; described as a rough cue | Accuracy varies by face, light and culture. Keep opt-in. |
 | Service outage during a crisis | Crisis numbers are static on the page and work without the server | None for the numbers; voice needs Gemini. |
 
@@ -170,11 +170,13 @@ Everyone who works on the service:
 - Complete a **data protection impact assessment** before launch. Health and mood data are special personal data.
 - Register with the **Data Protection Commission**.
 - Review Google's terms for the Gemini API, and use a paid tier whose terms do not allow using inputs to train models.
+- Do the same for NVIDIA (build.nvidia.com): typed messages and review comments are sent to its hosted models. The free trial endpoints are for development; confirm the data terms, or move to a paid or self-hosted NIM, before real users.
 - Choose a Supabase region that suits Ghana's data protection requirements, and record the transfer basis.
 - Data we hold and for how long:
   - usage records (time, length, topic, mood level, triggers, risk flag; never content or notes), linked to an email when the person gave one: retention to be set (suggest 12 months);
   - ratings and reviews: until deleted;
   - reminder subscriptions: until the user turns reminders off;
+  - email and WhatsApp reminders (address or number, times, device id): until the user presses Stop in any message or in the app, or deletes their account (email);
   - one-email-per-session records: should be deleted after 30 days (TODO);
   - check-in backup: until the user deletes their account.
   - app waitlist (first and last name, email, country, optional phone, role, where they joined, device id, survey answers: topics, formats, frequency, payment, budget or fee, age range, how they heard, a free-text note): until the person leaves (link in every waitlist email) or deletes their account; retention after launch to be set (suggest 6 months).
@@ -201,7 +203,7 @@ Everyone who works on the service:
 - [ ] Clinical review of `server/companion.ts` and `server/safety.ts`.
 - [ ] Verify DOVVSU's national contact number, then add it to the crisis lines.
 - [ ] Register with the Data Protection Commission and complete the impact assessment.
-- [ ] Replace the demo directory with verified, consenting, licensed professionals.
+- [ ] List the first verified, consenting, licensed professionals in the directory (it is empty until then).
 - [ ] Set up the incident log (restricted access) and the contact route on anyadvice.org.
 - [ ] Train the team.
 

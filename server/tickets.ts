@@ -64,3 +64,38 @@ export function readWaitlistToken(token: unknown, secret: string): string | null
   if (!safeEqual(signature, sign('waitlist', id, secret))) return null;
   return Buffer.from(id, 'base64url').toString('utf8');
 }
+
+/**
+ * Signed JSON tokens for email and WhatsApp reminders (stateless: nothing is
+ * stored until the person confirms).
+ * - 'contact-confirm': the Confirm link in the email, with the choices made. Expires.
+ * - 'contact-code': returned to the browser after a WhatsApp code is sent. Holds
+ *   an HMAC of the code, never the code itself. Expires.
+ * - 'contact-stop': the Stop link in every reminder. Does not expire.
+ */
+export type SignedPurpose = 'contact-confirm' | 'contact-code' | 'contact-stop';
+
+export function signedToken(purpose: SignedPurpose, data: Record<string, unknown>, secret: string): string {
+  const body = Buffer.from(JSON.stringify(data)).toString('base64url');
+  return `${body}.${sign(purpose, body, secret)}`;
+}
+
+/** The token's data if the signature is right and it hasn't expired (`exp`, ms). */
+export function readSignedToken<T extends Record<string, unknown>>(purpose: SignedPurpose, token: unknown, secret: string, now = Date.now()): T | null {
+  if (typeof token !== 'string' || token.length > 1200) return null;
+  const [body, signature, extra] = token.split('.');
+  if (!body || !signature || extra !== undefined) return null;
+  if (!safeEqual(signature, sign(purpose, body, secret))) return null;
+  try {
+    const data = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as T & { exp?: unknown };
+    if (typeof data !== 'object' || data === null) return null;
+    if (data.exp !== undefined && (typeof data.exp !== 'number' || data.exp < now)) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/** HMAC of a one-time code, bound to the number it was sent to. */
+export const codeMac = (code: string, address: string, secret: string) => sign('contact-code-value', `${address}:${code}`, secret);
+export const sameMac = safeEqual;

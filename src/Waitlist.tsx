@@ -27,7 +27,7 @@ import {
 import { countryOptions, DEFAULT_COUNTRY, dialCode, dropFirstZero, flag, splitInternational, toInternational } from '../shared/countries';
 import { clientId, knownEmail } from './analytics';
 import { PolicyLink } from './Policy';
-import { Icon, LogoLockup, Sheet, ThemeToggle } from './ui';
+import { Icon, LogoLockup, Sheet, SiteFooter, ThemeToggle, WhatsAppIcon } from './ui';
 
 const STORE_KEY = 'aaa-waitlist';
 const OPEN_EVENT = 'aaa:waitlist-open';
@@ -112,7 +112,7 @@ async function post<T>(url: string, body: unknown): Promise<T> {
 /** Five faces beside the count, as on anyadvice.org. Decorative only. */
 const FACES = [1, 2, 3, 4, 5].map((n) => `/waitlist/joined-${n}.jpg`);
 
-/** "Join 10 people already on the waitlist", with five faces. */
+/** "Join N people already on the waitlist" with up to five faces, or "Be one of the first to join" while the list is empty. */
 function JoinedCount({ total }: { total: number | undefined }) {
   if (total === undefined) return <div className="waitlist-count is-loading" aria-hidden="true" />;
   return (
@@ -226,7 +226,7 @@ export function Countdown({ launchAt, size = 'large' }: { launchAt: string | nul
 type ChatLine = { from: 'client' | 'counsellor' | 'system'; text: string };
 type Reply = { label: string; says: string; answer: string; next?: Reply[] };
 
-const COUNSELLOR = { name: 'Adjoa M.', first: 'Adjoa', photo: '/waitlist/counsellor.jpg' };
+const COUNSELLOR = { name: 'Counsellor A', first: 'Counsellor A', photo: '/waitlist/counsellor.jpg' };
 
 /**
  * The demo script. Topics are everyday ones on purpose; the demo never
@@ -519,8 +519,8 @@ export function WaitlistAppCta({ source, compact = false }: { source: WaitlistSo
       <div className="app-cta-copy">
         <strong>{joined ? "You're on the waitlist" : `The ${APP_NAME} is coming soon`}</strong>
         {!compact && <span>{joined
-          ? `We'll email you when you can book professionals like these in the ${APP_NAME}.`
-          : 'Join the waitlist for early access to book professionals like these by chat, voice or video, anonymously if you prefer.'}</span>}
+          ? `We'll email you when you can book verified counsellors and therapists in the ${APP_NAME}.`
+          : 'Join the waitlist for early access to book verified counsellors and therapists by chat, voice or video, anonymously if you prefer.'}</span>}
       </div>
       {!joined && (
         <div className="app-cta-actions">
@@ -735,7 +735,7 @@ function JoinForm({ source, onPage = false, onJoined, pending, fixedRole }: {
         </span>
       </label>
       <div className="email-field">
-        <label htmlFor={`${id}-phone`}>Phone <small className="waitlist-optional">optional, for a text or WhatsApp when we open</small></label>
+        <label htmlFor={`${id}-phone`}>Phone <small className="waitlist-optional">optional, for a text or <WhatsAppIcon /> WhatsApp when we open</small></label>
         <div className="waitlist-phone-row">
           <span className="email-input is-select is-code">
             <span className="dial-shown" aria-hidden="true"><span className="dial-flag">{flag(phoneCode)}</span>+{dialCode(phoneCode)}</span>
@@ -1354,7 +1354,7 @@ function ShareWaitlist() {
     <div className="waitlist-share">
       <span><strong>Know someone who could use this?</strong><small>Share the waitlist. Nobody sees that it came from you.</small></span>
       <div className="waitlist-share-actions">
-        <a className="store-button is-whatsapp" href={`https://wa.me/?text=${encodeURIComponent(`${text} ${url}`)}`} target="_blank" rel="noreferrer"><Icon>chat</Icon> WhatsApp</a>
+        <a className="store-button is-whatsapp" href={`https://wa.me/?text=${encodeURIComponent(`${text} ${url}`)}`} target="_blank" rel="noreferrer"><WhatsAppIcon /> WhatsApp</a>
         <button type="button" className="store-button is-quiet" onClick={() => void share()}><Icon>{copied ? 'check' : 'ios_share'}</Icon>{copied ? 'Link copied' : 'Share'}</button>
       </div>
     </div>
@@ -1458,6 +1458,13 @@ export function WaitlistPage() {
   const joined = useJoined();
 
   useEffect(() => { document.title = `Join the waitlist · ${APP_NAME}`; }, []);
+  // Links such as /waitlist#survey (and the old anyadvice.org #waitlist/#survey anchors) land on that section.
+  useEffect(() => {
+    const target = window.location.hash.slice(1);
+    if (target !== 'join' && target !== 'survey') return;
+    const timer = window.setTimeout(() => document.getElementById(target)?.scrollIntoView({ block: 'start' }), 150);
+    return () => window.clearTimeout(timer);
+  }, []);
   const focusJoin = () => {
     document.getElementById('join')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     window.setTimeout(() => document.querySelector<HTMLInputElement>('#join input[autocomplete="given-name"]')?.focus({ preventScroll: true }), 400);
@@ -1517,10 +1524,7 @@ export function WaitlistPage() {
               </>
             )}
       </main>
-      <footer className="site-footer waitlist-foot">
-        <span>{BRAND.org} · <a href={BRAND.website} target="_blank" rel="noreferrer">{BRAND.website.replace(/^https?:\/\//, '')}</a></span>
-        <PolicyLink>Privacy and terms</PolicyLink>
-      </footer>
+      <SiteFooter className="waitlist-foot" />
     </div>
   );
 }
